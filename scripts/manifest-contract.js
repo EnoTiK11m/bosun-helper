@@ -32,7 +32,8 @@ const BOSUN_PROVIDERS = Object.freeze([
   'src/bosun/snapshot-index.js',
   'src/bosun/snapshot-state.js',
   'src/bosun/alert-marker-cache.js',
-  'src/bosun/dom-observers.js'
+  'src/bosun/dom-observers.js',
+  'src/bosun/acknowledged-compact.js'
 ]);
 const BOSUN_EDGES = Object.freeze([
   ...BOSUN_PROVIDERS.map(provider => Object.freeze([provider, CONTENT])),

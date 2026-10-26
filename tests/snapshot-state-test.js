@@ -47,7 +47,7 @@ function createHarness(source = fs.readFileSync(path.join(root, 'src/bosun/conte
     } }) }
   };
   options.configureContext?.(context);
-  for (const file of ['snapshot-index', 'snapshot-state', 'alert-marker-cache']) {
+  for (const file of ['snapshot-index', 'snapshot-state', 'alert-marker-cache', 'acknowledged-compact']) {
     vm.runInNewContext(fs.readFileSync(path.join(root, 'src/bosun/' + file + '.js'), 'utf8'), context);
   }
   const stateName = source.includes('const snapshotState =') ? 'snapshotState.' : '';
