@@ -27,6 +27,7 @@ const runMarkerCacheAssertions = require('./browser/marker-cache');
 const runSnapshotStateAssertions = require('./browser/snapshot-state');
 const runStartupLifecycleAssertions = require('./browser/startup-lifecycle');
 const runDomObserverAssertions = require('./browser/dom-observers');
+const runPriorityUiErrorAssertions = require('./browser/priority-ui-errors');
 const runGrafanaEditorHandoffScenarios = require('./browser/grafana-editor-handoff');
 
 selection('test:browser', process.env, process.argv.slice(2));
@@ -71,6 +72,7 @@ async function runBrowserAssertions(client) {
   await runPrimeMarkerStartupAssertions(client);
   await runStartupLifecycleAssertions({ client, readTestScript });
   await runDomObserverAssertions({ client, readTestScript });
+  await runPriorityUiErrorAssertions({ client, readTestScript });
   await runAngularGroupIdentityAssertions(client);
   await runAngularGroupIdentityAssertions(client, true);
   await runAngularGroupIdentityAssertions(client, false, true);

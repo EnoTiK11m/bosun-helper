@@ -66,10 +66,24 @@
       return null;
     }
 
+    function throwPriorityRepaintError(error) {
+      try {
+        for (const button of document.querySelectorAll(`.${PRIORITY_ACTION_CLASS}`)) button.disabled = false;
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], 'Failed to restore Priority controls');
+      }
+      throw error;
+    }
+
     async function updatePriorityRuleFromRow(panel, expectedName, remove) {
       if (priorityRuleUpdatePending || !settingsStore?.update || state.settingsSnapshot?.preferences?.priorityRuleAction === false) return;
       priorityRuleUpdatePending = true;
-      ensurePriorityActions();
+      try {
+        ensurePriorityActions();
+      } catch (error) {
+        priorityRuleUpdatePending = false;
+        throwPriorityRepaintError(error);
+      }
       try {
         await settingsStore.start();
         if (settingsStore.getSnapshot().preferences?.priorityRuleAction === false) return;
@@ -86,7 +100,11 @@
         handleSettingsWriteError('priorityRules.exactAlertNames', error);
       } finally {
         priorityRuleUpdatePending = false;
-        ensurePriorityActions();
+        try {
+          ensurePriorityActions();
+        } catch (error) {
+          throwPriorityRepaintError(error);
+        }
       }
     }
 

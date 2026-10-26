@@ -15,6 +15,8 @@ function fixture() {
   h.stored = h.snapshot;
   h.index = { alertDataIndexReady: true, acknowledgedPriorityIndex: {} };
   const element = tag => ({ tag, dataset: {}, attributes: {}, listeners: {}, textContent: '',
+    get disabled() { return this._disabled === true; },
+    set disabled(value) { this._disabled = value; if (value && h.failDisable) throw h.failDisable; },
     setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener(name, callback) { this.listeners[name] = callback; },
     remove() { h.buttons = h.buttons.filter(button => button !== this); } });
@@ -33,7 +35,10 @@ function fixture() {
       if (h.updateGate) await h.updateGate.promise;
       h.stored = h.snapshot = { ...h.stored, priorityRules: { exactAlertNames: patch['priorityRules.exactAlertNames'] } };
     } };
-  h.api = create({ document: { createElement: tag => { h.trace.push(['create', tag]); return element(tag); } }, Map,
+  h.api = create({ document: {
+    createElement: tag => { h.trace.push(['create', tag]); return element(tag); },
+    querySelectorAll(selector) { assert.equal(selector, '.priority-action'); if (h.rollbackError) throw h.rollbackError; return h.buttons; }
+  }, Map,
     snapshotState: h.index, settingsStore: store, state: { get settingsSnapshot() { return h.snapshot; } },
     PRIORITY_ACTION_CLASS: 'priority-action', PRIORITY_ROW_CLASS: 'priority-row', PRIORITY_MARKER_CLASS: 'priority-marker',
     NO_SELECT_CLASS: 'no-select', GRAFANA_QUERY_BUTTON_CLASS: 'grafana', COPY_BUTTON_CLASS: 'copy',
@@ -118,16 +123,40 @@ function fixture() {
   assert.equal(other.writes.length, 1, 'Factories must not share pending state');
   h.updateGate.resolve(); await first;
 
-  // Характеризация прежнего fault path: initial repaint находится до try/finally.
+  // Ошибка до storage не должна навсегда блокировать следующее действие.
   h = fixture(); h.renderFault = true;
   await assert.rejects(h.api.updatePriorityRuleFromRow(h.panel, h.name, false), /synthetic render/);
   h.renderFault = false;
   await h.api.updatePriorityRuleFromRow(h.panel, h.name, false);
-  assert.equal(h.starts, 0, 'Mechanical move must preserve the pre-existing initial-render lock');
+  assert.equal(h.starts, 1, 'Initial-render failure must release pending guard for the next action');
+  assert.equal(h.writes.length, 1);
+  h = fixture(); h.api.ensurePriorityActions(); h.failDisable = Error('synthetic partial repaint');
+  const originalError = h.failDisable;
+  await assert.rejects(h.api.updatePriorityRuleFromRow(h.panel, h.name, false), error => error === originalError);
+  assert.equal(h.buttons[0].disabled, false, 'Partial repaint must restore the disabled button');
+  assert.equal(h.starts, 0);
+  assert.equal(h.writes.length, 0);
+  h.failDisable = null;
+  await h.api.updatePriorityRuleFromRow(h.panel, h.name, false);
+  assert.equal(h.writes.length, 1);
+  h = fixture(); h.api.ensurePriorityActions();
+  h.failDisable = Error('synthetic initial repaint'); h.rollbackError = Error('synthetic rollback failure');
+  await assert.rejects(h.api.updatePriorityRuleFromRow(h.panel, h.name, false), error => {
+    assert.equal(error.name, 'AggregateError');
+    assert.equal(error.errors[0], h.failDisable);
+    assert.equal(error.errors[1], h.rollbackError);
+    return true;
+  });
+  h.failDisable = null; h.rollbackError = null;
+  h.api.ensurePriorityActions();
+  assert.equal(h.buttons[0].disabled, false);
+  await h.api.updatePriorityRuleFromRow(h.panel, h.name, false);
+  assert.equal(h.starts, 1, 'Even failed rollback must release pending guard');
   h = fixture(); h.failFinally = true;
   await assert.rejects(h.api.updatePriorityRuleFromRow(h.panel, h.name, false), /synthetic render/);
+  assert.equal(h.buttons[0].disabled, false, 'Final-render failure must restore disabled controls');
   h.failFinally = false; h.renderFault = false;
   await h.api.updatePriorityRuleFromRow(h.panel, h.name, false);
   assert.equal(h.starts, 2, 'Finally repaint failure must not leave the guard locked');
-  console.log('Priority UI tests passed (DOM/marker order, async concurrency, stale context, storage errors, independent owners and preserved render faults).');
+  console.log('Priority UI tests passed (DOM/marker order, async concurrency, stale context, storage errors, partial/dual repaint faults and recovery).');
 })().catch(error => { console.error(error); process.exitCode = 1; });
