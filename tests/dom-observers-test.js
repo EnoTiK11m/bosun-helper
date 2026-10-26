@@ -82,3 +82,90 @@ const other = create({ Map, MutationObserver: Observer, getDesiredRoots: () => n
 other.sync();
 assert.equal(observers.filter(o => o.root === a).length, 2, 'Owners must not share state');
 console.log('DOM observer owner tests passed (live roots, identity, order, independent owners and partial errors).');
+
+function processorFixture() {
+  const h = { trace: [], dashboard: true, action: false, fail: '', error: Error('synthetic processor failure'),
+    window: { location: { href: 'https://fixture.invalid/' } }, state: { lastKnownUrl: 'https://fixture.invalid/' },
+    features: new Set(['checkboxImprovements', 'singleAlertAge']), expected: new WeakMap(), nodes: new Set(),
+    mount: { root: null }, controls: null, problem: {}, onCapture() {} };
+  const record = name => { h.trace.push(name); if (h.fail === name) throw h.error; };
+  const node = kind => {
+    const classes = new Set(); classes.contains = classes.has.bind(classes);
+    return { nodeType: 1, id: kind, classList: classes, closest: () => null,
+      matches: selector => selector === '.panel' ? kind === 'panel' : selector.startsWith('.container, .panel'),
+      querySelector: () => null };
+  };
+  h.panel = node('panel'); h.list = node('list'); h.root = node('root');
+  h.root.contains = target => target === h.panel || target === h.list;
+  h.root.querySelector = selector => selector === ':scope > .panel-group' ? h.list : null;
+  const constants = Object.fromEntries(['ACKNOWLEDGED_CONTROLS_ID', 'TOP_BAR_ID', 'TOGGLE_ID', 'OLD_NO_NOTE_ICON_CLASS',
+    'HAS_NOTE_ICON_CLASS', 'PRIORITY_MARKER_CLASS', 'SILENCED_BADGE_CLASS', 'COPY_BUTTON_CLASS', 'COPY_ALL_BUTTON_CLASS',
+    'COPY_LAST_ACTION_BUTTON_CLASS', 'LAST_ACTION_LINK_CLASS', 'LAST_ACTION_TIME_TEXT_CLASS', 'GRAFANA_QUERY_BUTTON_CLASS',
+    'PRIORITY_ACTION_CLASS'].map(name => [name, name.toLowerCase()]));
+  h.api = context.BosunHelperDomObservers.createMutationProcessor({ ...constants,
+    window: h.window, document: { body: {}, getElementById: () => h.controls }, Set, state: h.state,
+    expectedExtensionClassStates: h.expected, expectedExtensionClassNodes: h.nodes,
+    singleAlertAgeApi: { isSynchronizedMutationNode: () => false, isManagedNode: () => false, isDebugEnabled: () => true,
+      diagnostics: { repaint: phase => record('repaint:' + phase) }, refresh: () => record('age'),
+      captureAgeReset(mutation, details) { record('capture'); h.onCapture(); h.captureDetails = details; return h.problem; },
+      completeAgeReset(problem, repaint) { assert.equal(problem, h.problem); assert.equal(repaint, true); record('complete'); } },
+    pageUtils: { ensureDashboardGroupCheckboxHitAreaGuards: () => record('guard') },
+    uniqueNodes: nodes => [...new Set(nodes.filter(Boolean))],
+    isDashboardEnhancementsPage: () => h.dashboard, isActionPage: () => h.action,
+    isFeatureEnabled: name => h.features.has(name),
+    markUserActivity: () => record('activity'), resetNeedAckSoundBaseline: () => record('baseline'),
+    handleRouteChange: () => record('route'), getNeedsAckRoot: () => { record('root'); return h.root; },
+    scheduleRefresh(options) { assert.equal(options.skipSingleAlertAge, true); record('ui'); },
+    scheduleAlertsDataRefresh: () => record('data'), syncScopedDomObservers: () => record('sync'),
+    getAcknowledgedControlsMount: () => { record('mount'); return h.mount; } });
+  assert.deepEqual(h.trace, [], 'Processor construction must not call its live dependencies');
+  h.mutation = { type: 'childList', target: h.list, addedNodes: [h.panel], removedNodes: [] };
+  return h;
+}
+let p = processorFixture();
+p.api.processMutations([p.mutation]);
+assert.deepEqual(p.trace, ['guard', 'root', 'capture', 'repaint:start', 'age', 'repaint:end', 'ui', 'complete', 'data']);
+assert.deepEqual({ ...p.captureDetails }, { consideredOwn: false, repaint: true });
+p.trace.length = 0;
+p.api.processMutations([p.mutation]);
+assert.equal(p.trace.filter(value => value === 'data').length, 1, 'Sequential batches must preserve independent decisions');
+p = processorFixture();
+p.panel.classList.add('owned'); p.expected.set(p.panel, new Map([['owned', true]])); p.nodes.add(p.panel);
+p.api.processMutations([{ type: 'attributes', attributeName: 'class', oldValue: '', target: p.panel }]);
+assert.deepEqual(p.trace, ['root'], 'Own class changes must not request UI/data/debug work');
+assert.equal(p.nodes.size, 0); assert.equal(p.expected.has(p.panel), false);
+p = processorFixture();
+p.window.location.href += '?changed'; p.fail = 'route';
+p.expected.set(p.panel, new Map()); p.nodes.add(p.panel);
+assert.throws(() => p.api.processMutations([]), error => error === p.error);
+assert.equal(p.state.lastKnownUrl, p.window.location.href, 'URL write must precede route callback failure');
+assert.deepEqual(p.trace, ['activity', 'baseline', 'route']);
+assert.equal(p.nodes.size, 1, 'Route failure must preserve previous partial cleanup contract');
+p.fail = ''; p.trace.length = 0; p.api.processMutations([]);
+assert.equal(p.nodes.size, 0, 'A following batch can perform cleanup');
+p = processorFixture(); p.fail = 'capture'; p.expected.set(p.panel, new Map()); p.nodes.add(p.panel);
+assert.throws(() => p.api.processMutations([p.mutation]), error => error === p.error);
+assert.equal(p.nodes.size, 1); assert.equal(p.trace.includes('ui'), false); assert.equal(p.trace.includes('data'), false);
+p = processorFixture(); p.onCapture = () => p.features.delete('singleAlertAge');
+p.api.processMutations([p.mutation]);
+assert.equal(p.trace.includes('age'), false, 'Feature change during callback must remain live');
+assert.equal(p.trace.includes('ui'), true);
+p = processorFixture(); p.dashboard = false;
+p.expected.set(p.panel, new Map()); p.nodes.add(p.panel); p.api.processMutations([p.mutation]);
+assert.equal(p.nodes.size, 0); assert.deepEqual(p.trace, [], 'Unsupported route only clears expected state');
+p = processorFixture(); p.api.processDiscoveryMutations([]);
+assert.deepEqual(p.trace, ['sync', 'mount']);
+p.trace.length = 0; p.mount = { root: p.root, parent: {}, bound: false };
+p.api.processDiscoveryMutations([]);
+assert.deepEqual(p.trace, ['sync', 'mount', 'ui'], 'Header drift must repaint without fetching');
+p.trace.length = 0; p.controls = { parentElement: p.mount.parent };
+p.api.processDiscoveryMutations([]);
+assert.deepEqual(p.trace, ['sync', 'mount'], 'A current header must remain idle');
+p.trace.length = 0; p.window.location.href += '?discovery';
+p.api.processDiscoveryMutations([]);
+assert.deepEqual(p.trace, ['activity', 'baseline', 'route', 'mount']);
+assert.equal(p.state.lastKnownUrl, p.window.location.href);
+p.trace.length = 0; p.state.lastKnownUrl = p.window.location.href;
+p.api.processMutations([]);
+assert.deepEqual(p.trace, ['root'], 'External URL synchronization must not trigger duplicate route handling');
+console.log('Mutation processor tests passed (callback order, live route/features, shared class state, discovery drift and partial errors).');
