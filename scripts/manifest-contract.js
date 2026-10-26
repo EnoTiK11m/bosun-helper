@@ -1,0 +1,87 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+
+const CONTENT = 'src/bosun/content.js';
+// Это состав поставки, а не строгая цепочка между независимыми factories.
+const BOSUN_PROVIDERS = Object.freeze([
+  'config.js',
+  'src/shared/shared-utils.js',
+  'src/settings/settings.js',
+  'src/settings/settings-ui.js',
+  'src/shared/diagnostics.js',
+  'src/shared/sound.js',
+  'src/bosun/alerts-data.js',
+  'src/bosun/single-alert-age.js',
+  'src/bosun/needack-baseline.js',
+  'src/bosun/needack-severity.js',
+  'src/grafana/promql.js',
+  'src/grafana/bosun-rule-graph.js',
+  'src/bosun/page-utils.js',
+  'src/shared/styles.js',
+  'src/bosun/activity.js',
+  'src/bosun/action-templates.js',
+  'src/grafana/grafana-handoff.js',
+  'src/bosun/new-alert-tracker.js',
+  'src/shared/refresh-coordinator.js',
+  'src/bosun/priority-alerts.js',
+  'src/bosun/toolbar-status.js',
+  'src/bosun/toolbar.js',
+  'src/bosun/copy.js',
+  'src/bosun/last-action.js',
+  'src/bosun/snapshot-index.js',
+  'src/bosun/snapshot-state.js',
+  'src/bosun/alert-marker-cache.js'
+]);
+const BOSUN_EDGES = Object.freeze([
+  ...BOSUN_PROVIDERS.map(provider => Object.freeze([provider, CONTENT])),
+  // Rule graph захватывает PromQL во время IIFE, до composition root.
+  Object.freeze(['src/grafana/promql.js', 'src/grafana/bosun-rule-graph.js']),
+  // Сохранены прежние консервативные ограничения manifest, хотя factories получают store явно.
+  Object.freeze(['src/settings/settings.js', 'src/settings/settings-ui.js']),
+  Object.freeze(['src/settings/settings.js', 'src/bosun/action-templates.js'])
+]);
+const IDENTITY = Object.freeze([
+  Object.freeze(['src/bosun/group-identity-page.js', 'MAIN']),
+  Object.freeze(['src/bosun/group-identity.js', 'ISOLATED'])
+]);
+
+function validateManifestContract(manifest) {
+  assert.equal(manifest.manifest_version, 3, 'Expected MV3');
+  const entries = manifest.content_scripts;
+  assert.ok(Array.isArray(entries) && entries.length === 4, 'Expected four content entries');
+  for (const entry of entries) {
+    assert.ok(Array.isArray(entry.js), 'Content entry must declare scripts');
+    assert.equal(new Set(entry.js).size, entry.js.length, 'Duplicate script in content entry');
+    assert.ok(!entry.all_frames, 'Content scripts must remain top-frame only');
+  }
+  const bosun = entries[0];
+  assert.equal(bosun.run_at, 'document_end', 'Bosun must run at document_end');
+  assert.equal(bosun.world || 'ISOLATED', 'ISOLATED', 'Bosun must remain isolated');
+  for (const file of [...BOSUN_PROVIDERS, CONTENT]) {
+    assert.ok(bosun.js.includes(file), `Missing Bosun script: ${file}`);
+    if (file !== 'config.js') {
+      assert.equal(entries.filter(entry => entry.js.includes(file)).length, 1,
+        `Bosun script must not run in another entry: ${file}`);
+    }
+  }
+  for (const [before, after] of BOSUN_EDGES) {
+    assert.ok(bosun.js.indexOf(before) < bosun.js.indexOf(after), `${before} must precede ${after}`);
+  }
+  const grafana = entries[1];
+  assert.deepEqual(grafana.js, ['config.js', 'src/grafana/grafana-content.js'], 'Unexpected Grafana scripts');
+  assert.equal(grafana.run_at, 'document_end', 'Grafana must run at document_end');
+  assert.equal(grafana.world || 'ISOLATED', 'ISOLATED', 'Grafana must remain isolated');
+  const positions = IDENTITY.map(([file, world]) => {
+    const matching = entries.filter(entry => entry.js.includes(file));
+    assert.equal(matching.length, 1, `Exactly one identity entry required: ${file}`);
+    const entry = matching[0];
+    assert.deepEqual(entry.js, [file], 'Identity entry must remain standalone');
+    assert.equal(entry.world, world, 'Unexpected identity world');
+    assert.equal(entry.run_at, 'document_start', 'Identity must run at document_start');
+    return entries.indexOf(entry);
+  });
+  assert.ok(positions[0] < positions[1], 'MAIN identity guard must precede isolated bootstrap');
+}
+
+module.exports = { BOSUN_PROVIDERS, BOSUN_EDGES, validateManifestContract };

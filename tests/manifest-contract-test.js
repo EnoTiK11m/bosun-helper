@@ -1,0 +1,59 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { BOSUN_PROVIDERS, BOSUN_EDGES, validateManifestContract } = require('../scripts/manifest-contract');
+const root = path.resolve(__dirname, '..');
+// Только состав/порядок: адреса локального manifest не попадают в fixtures или output.
+const source = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+const fixture = () => ({ manifest_version: source.manifest_version,
+  content_scripts: source.content_scripts.map(({ js, world, run_at, all_frames }) =>
+    ({ js: [...js], world, run_at, all_frames })) });
+let rejected = 0;
+function rejects(mutate, label) {
+  const manifest = fixture();
+  mutate(manifest);
+  assert.throws(() => validateManifestContract(manifest), { name: 'AssertionError' }, label);
+  rejected++;
+}
+validateManifestContract(fixture());
+for (const file of [...BOSUN_PROVIDERS, 'src/bosun/content.js']) {
+  rejects(m => m.content_scripts[0].js.splice(m.content_scripts[0].js.indexOf(file), 1), `remove ${file}`);
+  rejects(m => m.content_scripts[0].js.push(file), `duplicate ${file}`);
+  if (file !== 'config.js') rejects(m => m.content_scripts[1].js.push(file), `cross-entry ${file}`);
+}
+for (const [before, after] of BOSUN_EDGES) {
+  rejects(m => {
+    const scripts = m.content_scripts[0].js;
+    scripts.splice(scripts.indexOf(before), 1);
+    scripts.splice(scripts.indexOf(after) + 1, 0, before);
+  }, `reverse ${before} -> ${after}`);
+}
+for (let i = 0; i < 4; i++) {
+  rejects(m => { m.content_scripts[i].all_frames = true; }, `all_frames ${i}`);
+  rejects(m => { m.content_scripts[i].run_at = i < 2 ? 'document_start' : 'document_end'; }, `run_at ${i}`);
+  rejects(m => { m.content_scripts[i].world = i === 2 ? 'ISOLATED' : 'MAIN'; }, `world ${i}`);
+  rejects(m => { m.content_scripts[i].js.push(m.content_scripts[i].js[0]); }, `duplicate entry ${i}`);
+}
+rejects(m => m.content_scripts.reverse(), 'reverse entries');
+rejects(m => { [m.content_scripts[2], m.content_scripts[3]] = [m.content_scripts[3], m.content_scripts[2]]; }, 'reverse identity');
+rejects(m => m.content_scripts[2].js.push('config.js'), 'mixed identity entry');
+rejects(m => m.content_scripts[1].js.reverse(), 'config after Grafana');
+rejects(m => m.content_scripts.pop(), 'missing entry');
+rejects(m => { m.manifest_version = 2; }, 'MV2');
+// Не вводим зависимость между соседними factories с явными options.
+const independent = fixture();
+const scripts = independent.content_scripts[0].js;
+const a = scripts.indexOf('src/shared/sound.js');
+const b = scripts.indexOf('src/bosun/alerts-data.js');
+[scripts[a], scripts[b]] = [scripts[b], scripts[a]];
+validateManifestContract(independent);
+// Матрица поставки должна покрывать каждое расширение global API, захватываемое composition root.
+const content = fs.readFileSync(path.join(root, 'src/bosun/content.js'), 'utf8');
+const captures = new Set([...content.matchAll(/globalThis\.(Bosun(?:Helper|SilenceHider)[A-Za-z]+)/g)].map(match => match[1]));
+for (const name of ['BosunHelperLocalConfig', 'BosunHelperGroupIdentity', 'BosunHelperSingleAlertAgeDiagnostics']) captures.delete(name);
+const provided = new Set(BOSUN_PROVIDERS.filter(file => file.startsWith('src/')).flatMap(file =>
+  [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/globalThis\.(Bosun[A-Za-z]+)\s*=/g)].map(match => match[1])));
+assert.deepEqual([...captures].sort(), [...provided].sort(), 'Captured providers and manifest contract must agree');
+console.log(`Manifest contract tests passed (${rejected} rejected mutations, independent reorder and capture coverage).`);

@@ -5,9 +5,11 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { loadConfigFile } = require('./config-sync');
+const { validateManifestContract } = require('./manifest-contract');
 
 const root = path.resolve(__dirname, '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+validateManifestContract(manifest);
 assert.strictEqual(manifest.manifest_version, 3, 'manifest_version must be 3');
 assert.ok(Array.isArray(manifest.content_scripts), 'content_scripts must be an array');
 assert.strictEqual(manifest.content_scripts.length, 4, 'Expected Bosun, Grafana and two early identity scripts');
@@ -58,54 +60,6 @@ for (const entry of manifest.web_accessible_resources || []) {
 for (const file of referencedFiles) {
   assert.ok(fs.existsSync(path.join(root, file)), `Manifest references missing file: ${file}`);
 }
-
-const bosunScripts = manifest.content_scripts[0].js;
-const contentPath = 'src/bosun/content.js';
-const contentIndex = bosunScripts.indexOf(contentPath);
-assert.ok(contentIndex >= 0, `Bosun entry must include ${contentPath}`);
-for (const provider of [
-  'src/settings/settings.js',
-  'src/settings/settings-ui.js',
-  'src/grafana/promql.js',
-  'src/grafana/bosun-rule-graph.js',
-  'src/bosun/single-alert-age.js',
-  'src/bosun/action-templates.js',
-  'src/grafana/grafana-handoff.js',
-  'src/bosun/new-alert-tracker.js',
-  'src/bosun/priority-alerts.js',
-  'src/bosun/last-action.js',
-  'src/bosun/copy.js',
-  'src/bosun/toolbar-status.js',
-  'src/bosun/snapshot-index.js',
-  'src/bosun/snapshot-state.js',
-  'src/bosun/alert-marker-cache.js',
-  'src/bosun/toolbar.js',
-  'src/shared/refresh-coordinator.js'
-]) {
-  const providerIndex = bosunScripts.indexOf(provider);
-  assert.ok(providerIndex >= 0, `Bosun entry must include ${provider}`);
-  assert.ok(providerIndex < contentIndex, `${provider} must load before ${contentPath}`);
-}
-assert.ok(
-  bosunScripts.indexOf('src/settings/settings.js') <
-    bosunScripts.indexOf('src/bosun/action-templates.js'),
-  'settings.js must load before action-templates.js'
-);
-assert.ok(
-  bosunScripts.indexOf('src/settings/settings.js') <
-    bosunScripts.indexOf('src/settings/settings-ui.js'),
-  'settings.js must load before settings-ui.js'
-);
-assert.ok(
-  bosunScripts.indexOf('src/grafana/promql.js') <
-    bosunScripts.indexOf('src/grafana/bosun-rule-graph.js'),
-  'promql.js must load before bosun-rule-graph.js'
-);
-assert.deepStrictEqual(
-  manifest.content_scripts[1].js,
-  ['config.js', 'src/grafana/grafana-content.js'],
-  'Grafana entry must remain isolated from Bosun modules'
-);
 
 const contentSource = fs.readFileSync(path.join(root, 'src/bosun/content.js'), 'utf8');
 const grafanaSource = fs.readFileSync(path.join(root, 'src/grafana/grafana-page.js'), 'utf8');
