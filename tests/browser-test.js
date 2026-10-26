@@ -25,6 +25,7 @@ const runCopyAssertions = require('./browser/copy');
 const runToolbarAssertions = require('./browser/toolbar');
 const runMarkerCacheAssertions = require('./browser/marker-cache');
 const runSnapshotStateAssertions = require('./browser/snapshot-state');
+const runStartupLifecycleAssertions = require('./browser/startup-lifecycle');
 const runGrafanaEditorHandoffScenarios = require('./browser/grafana-editor-handoff');
 
 selection('test:browser', process.env, process.argv.slice(2));
@@ -67,6 +68,7 @@ const runPrimeMarkerStartupAssertions = require('./browser/marker-startup')({ re
 async function runBrowserAssertions(client) {
   await runAcknowledgedCompactAssertions({ client, evaluate, instrumentContentSource, root });
   await runPrimeMarkerStartupAssertions(client);
+  await runStartupLifecycleAssertions({ client, readTestScript });
   await runAngularGroupIdentityAssertions(client);
   await runAngularGroupIdentityAssertions(client, true);
   await runAngularGroupIdentityAssertions(client, false, true);

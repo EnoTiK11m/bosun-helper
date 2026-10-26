@@ -119,6 +119,17 @@
   let showSilenced = false;
   let refreshTimer = null;
   let observerStarted = false;
+  const startupLifecycle = {
+    initialized: false,
+    settingsReady: false,
+    completed: false,
+    suspended: false,
+    destroyed: false,
+    finishing: false,
+    followupPending: false,
+    followupTimer: null,
+    followupDueAt: 0
+  };
   let syncScopedDomObservers = () => {};
   let hiddenCount = 0;
 
@@ -3250,8 +3261,42 @@
     syncScopedDomObservers();
   }
 
+  function scheduleStartupFollowup() {
+    if (!startupLifecycle.followupPending || startupLifecycle.followupTimer !== null ||
+      startupLifecycle.suspended || startupLifecycle.destroyed) return;
+    const timer = setTimeout(() => {
+      if (startupLifecycle.followupTimer !== timer) return;
+      startupLifecycle.followupTimer = null;
+      if (startupLifecycle.suspended || startupLifecycle.destroyed) return;
+      startupLifecycle.followupPending = false;
+      runDomRefreshPass();
+    }, Math.max(0, startupLifecycle.followupDueAt - Date.now()));
+    startupLifecycle.followupTimer = timer;
+  }
+
+  function finishStartupIfActive() {
+    if (!startupLifecycle.settingsReady || startupLifecycle.completed || startupLifecycle.finishing ||
+      startupLifecycle.suspended || startupLifecycle.destroyed) return;
+    startupLifecycle.finishing = true;
+    try {
+      markUserActivity();
+      runDomRefreshPass({ preserveExistingOnNone: true });
+      startObserver();
+      startDataRefreshLoop();
+      if (!refreshCoordinatorApi) refreshAlertsData();
+      startAutoRefreshLoop();
+      startupLifecycle.followupPending = true;
+      startupLifecycle.followupDueAt = Date.now() + 1000;
+      scheduleStartupFollowup();
+      startupLifecycle.completed = true;
+    } finally {
+      startupLifecycle.finishing = false;
+    }
+  }
+
   function init() {
-    if (!isConfiguredBosunHost()) return;
+    if (!isConfiguredBosunHost() || startupLifecycle.initialized) return;
+    startupLifecycle.initialized = true;
 
     grafanaHandoffApi?.cleanupExpired?.();
     if (DIAGNOSTICS_TOOLBAR_UI_ENABLED) restoreDiagnosticsLogFromStorage();
@@ -3261,28 +3306,32 @@
     installStorageChangeTracking();
     restoreNeedAckSoundBaselineFromSession();
     restoreAlertMarkerCacheFromSession();
-    const presentationLifecycle = markerPresentationLifecycle;
     window.addEventListener('pagehide', (event) => {
+      startupLifecycle.suspended = true;
+      if (event?.persisted !== true) {
+        startupLifecycle.destroyed = true;
+        startupLifecycle.followupPending = false;
+      }
+      if (startupLifecycle.followupTimer !== null) clearTimeout(startupLifecycle.followupTimer);
+      startupLifecycle.followupTimer = null;
       invalidatePrimePresentation();
       ruleGraphLifecycleGeneration += 1;
       ruleGraphResolver?.stop?.();
       if (event?.persisted !== true) settingsUi?.destroy?.();
       alertMarkerCacheApi.flushPending();
     });
+    window.addEventListener('pageshow', (event) => {
+      if (event?.persisted !== true || startupLifecycle.destroyed) return;
+      startupLifecycle.suspended = false;
+      finishStartupIfActive();
+      scheduleStartupFollowup();
+    });
     primeAlertsPayload();
 
     loadState(() => {
-      if (presentationLifecycle !== markerPresentationLifecycle) return;
-      markUserActivity();
-      runDomRefreshPass({ preserveExistingOnNone: true });
-      startObserver();
-      startDataRefreshLoop();
-      if (!refreshCoordinatorApi) refreshAlertsData();
-      startAutoRefreshLoop();
-
-      setTimeout(() => {
-        runDomRefreshPass();
-      }, 1000);
+      // Отмена prime не лишает восстановленный документ права завершить startup.
+      startupLifecycle.settingsReady = true;
+      finishStartupIfActive();
     });
   }
 
