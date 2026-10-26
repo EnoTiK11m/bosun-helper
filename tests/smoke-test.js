@@ -133,6 +133,7 @@ for (const file of [
   'src/bosun/snapshot-index.js',
   'src/bosun/snapshot-state.js',
   'src/bosun/alert-marker-cache.js',
+  'src/bosun/dom-observers.js',
   'src/bosun/toolbar.js',
   'src/bosun/content.js'
 ]) {

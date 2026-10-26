@@ -3187,38 +3187,27 @@
       }
     };
 
-    const scopedObservers = new Map();
-    syncScopedDomObservers = () => {
-      const desiredRoots = new Map();
-      if (isDashboardEnhancementsPage()) {
-        const needsAckRoot = getNeedsAckRoot();
-        const acknowledgedRoot = getAcknowledgedRoot();
-        if (needsAckRoot) desiredRoots.set('NeedAck', needsAckRoot);
-        if (acknowledgedRoot) desiredRoots.set('Acknowledged', acknowledgedRoot);
-      }
-
-      for (const [type, entry] of scopedObservers) {
-        if (desiredRoots.get(type) === entry.root) continue;
-        entry.observer.disconnect();
-        scopedObservers.delete(type);
-      }
-      for (const [type, root] of desiredRoots) {
-        if (scopedObservers.has(type)) continue;
-        const observer = new MutationObserver(processMutations);
-        observer.observe(root, {
-          childList: true,
-          characterData: true,
-          subtree: true,
-          attributes: true,
-          attributeOldValue: true,
-          attributeFilter: ['class', 'ts-ack-group', 'ts-ack-item']
-        });
-        scopedObservers.set(type, { root, observer });
+    const observerOwner = globalThis.BosunHelperDomObservers.createDomObserverOwner({
+      Map,
+      MutationObserver,
+      getDesiredRoots: () => {
+        const desiredRoots = new Map();
+        if (isDashboardEnhancementsPage()) {
+          const needsAckRoot = getNeedsAckRoot();
+          const acknowledgedRoot = getAcknowledgedRoot();
+          if (needsAckRoot) desiredRoots.set('NeedAck', needsAckRoot);
+          if (acknowledgedRoot) desiredRoots.set('Acknowledged', acknowledgedRoot);
+        }
+        return desiredRoots;
+      },
+      processMutations,
+      onRootObserved: (root) => {
         if (isFeatureEnabled('checkboxImprovements')) {
           pageUtils?.ensureDashboardGroupCheckboxHitAreaGuards?.(root);
         }
       }
-    };
+    });
+    syncScopedDomObservers = observerOwner.sync;
 
     function mutationContainsDashboardRoot(mutation) {
       const nodes = [...Array.from(mutation.addedNodes || []), ...Array.from(mutation.removedNodes || [])];
@@ -3228,7 +3217,7 @@
       ));
     }
 
-    const discoveryObserver = new MutationObserver((mutations) => {
+    observerOwner.observeDiscovery(() => document.body, (mutations) => {
       const previousUrl = lastKnownUrl;
       const currentUrl = window.location.href;
       if (currentUrl !== previousUrl) {
@@ -3257,7 +3246,6 @@
       }
     });
 
-    discoveryObserver.observe(document.body, { childList: true, subtree: true });
     syncScopedDomObservers();
   }
 
