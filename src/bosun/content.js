@@ -40,7 +40,6 @@
   const snapshotIndexApi = globalThis.BosunHelperSnapshotIndex;
   const snapshotStateApi = globalThis.BosunHelperSnapshotState;
   const snapshotState = snapshotStateApi.createSnapshotState({ Map, Set });
-  let priorityRuleUpdatePending = false;
   const COPY_ALL_BUTTON_CLASS = 'bosun-copy-all-alerts-btn';
   const COPY_LAST_ACTION_BUTTON_CLASS = 'bosun-copy-last-action-btn';
   const LAST_ACTION_LINK_CLASS = 'bosun-last-action-link';
@@ -525,6 +524,37 @@
   const alertMarkerCacheApi = globalThis.BosunHelperAlertMarkerCache.createAlertMarkerCache({
     window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, reportDiagnostics,
     onRestored: () => { snapshotState.alertDataIndexReady = true; }
+  });
+
+  const priorityUiApi = globalThis.BosunHelperPriorityUi.createPriorityUi({
+    document,
+    Map,
+    snapshotState,
+    settingsStore,
+    PRIORITY_ACTION_CLASS,
+    PRIORITY_ROW_CLASS,
+    PRIORITY_MARKER_CLASS,
+    NO_SELECT_CLASS,
+    GRAFANA_QUERY_BUTTON_CLASS,
+    COPY_BUTTON_CLASS,
+    setExtensionClass,
+    getNeedsAckRoot,
+    getAcknowledgedRoot,
+    getChildAlertPanels,
+    getPanelIdFromHeading,
+    getChildHeading,
+    resolvePriorityActionName,
+    clearToolbarStatus,
+    handleSettingsWriteError,
+    clearOwnedElements,
+    getGroupPanels,
+    getPanelHeading,
+    getChildSubjectNode,
+    isFeatureEnabled,
+    resolveChildIndexedState,
+    resolveGroupPriority,
+    applyAcknowledgedCollapse,
+    state: { get settingsSnapshot() { return settingsSnapshot; } }
   });
 
   const acknowledgedCompactApi = globalThis.BosunHelperAcknowledgedCompact.createAcknowledgedCompact({
@@ -2368,23 +2398,7 @@
   }
 
   function ensurePriorityMarker(title, isGroup, priority) {
-    if (!title) return;
-    setExtensionClass(title.closest('.panel-heading'), PRIORITY_ROW_CLASS, Boolean(priority));
-    const selector = `:scope > .${PRIORITY_MARKER_CLASS}${isGroup ? '.bosun-parent-marker' : ':not(.bosun-parent-marker)'}`;
-    const markers = Array.from(title.querySelectorAll(selector));
-    if (!priority) {
-      markers.forEach((marker) => marker.remove());
-      return;
-    }
-    markers.slice(1).forEach((marker) => marker.remove());
-    if (markers.length) return;
-    const marker = document.createElement('span');
-    marker.className = `${PRIORITY_MARKER_CLASS}${isGroup ? ' bosun-parent-marker' : ''} ${NO_SELECT_CLASS}`;
-    marker.textContent = '⚑';
-    marker.title = 'Приоритетный алерт';
-    marker.setAttribute('role', 'img');
-    marker.setAttribute('aria-label', 'Приоритетный алерт');
-    title.insertBefore(marker, title.firstChild);
+    return priorityUiApi.ensurePriorityMarker(title, isGroup, priority);
   }
 
   function resolveVisibleChildrenState(groupPanel, index, domIdCounts) {
@@ -2543,118 +2557,19 @@
   }
 
   function getPriorityActionContext(panel) {
-    for (const [section, root] of [['NeedAck', getNeedsAckRoot()], ['Acknowledged', getAcknowledgedRoot()]]) {
-      if (!root?.contains(panel)) continue;
-      const counts = new Map();
-      for (const child of getChildAlertPanels(root)) {
-        const id = getPanelIdFromHeading(getChildHeading(child));
-        if (id) counts.set(id, (counts.get(id) || 0) + 1);
-      }
-      return { root, section, counts };
-    }
-    return null;
+    return priorityUiApi.getPriorityActionContext(panel);
   }
 
-  async function updatePriorityRuleFromRow(panel, expectedName, remove) {
-    if (priorityRuleUpdatePending || !settingsStore?.update || settingsSnapshot?.preferences?.priorityRuleAction === false) return;
-    priorityRuleUpdatePending = true;
-    ensurePriorityActions();
-    try {
-      await settingsStore.start();
-      if (settingsStore.getSnapshot().preferences?.priorityRuleAction === false) return;
-      const context = getPriorityActionContext(panel);
-      if (!context || resolvePriorityActionName(panel, context.root, context.section, context.counts) !== expectedName) return;
-      const rules = settingsStore.getSnapshot().priorityRules.exactAlertNames;
-      const next = remove ? rules.filter((name) => name !== expectedName)
-        : rules.includes(expectedName) ? rules : [...rules, expectedName];
-      if (JSON.stringify(next) !== JSON.stringify(rules)) {
-        await settingsStore.update({ 'priorityRules.exactAlertNames': next });
-      }
-      clearToolbarStatus('storage-write');
-    } catch (error) {
-      handleSettingsWriteError('priorityRules.exactAlertNames', error);
-    } finally {
-      priorityRuleUpdatePending = false;
-      ensurePriorityActions();
-    }
+  function updatePriorityRuleFromRow(panel, expectedName, remove) {
+    return priorityUiApi.updatePriorityRuleFromRow(panel, expectedName, remove);
   }
 
   function ensurePriorityActions() {
-    if (settingsSnapshot?.preferences?.priorityRuleAction === false) {
-      clearOwnedElements(`.${PRIORITY_ACTION_CLASS}`);
-      return;
-    }
-    for (const [section, root] of [['NeedAck', getNeedsAckRoot()], ['Acknowledged', getAcknowledgedRoot()]]) {
-      if (!root) continue;
-      // Удаляем устаревшие действия родителя, сохраняя отображение Priority.
-      for (const group of getGroupPanels(root)) {
-        getPanelHeading(group)?.querySelectorAll(`.${PRIORITY_ACTION_CLASS}`).forEach((button) => button.remove());
-      }
-      const children = getChildAlertPanels(root), counts = new Map();
-      for (const child of children) {
-        const id = getPanelIdFromHeading(getChildHeading(child));
-        if (id) counts.set(id, (counts.get(id) || 0) + 1);
-      }
-      for (const panel of children) {
-        const heading = getChildHeading(panel);
-        const subject = getChildSubjectNode(panel);
-        const buttons = Array.from(heading?.querySelectorAll(`.${PRIORITY_ACTION_CLASS}`) || []);
-        const name = settingsStore?.update && snapshotState.alertDataIndexReady && subject
-          ? resolvePriorityActionName(panel, root, section, counts) : '';
-        if (!name) { buttons.forEach((button) => button.remove()); continue; }
-        let button = buttons.shift();
-        buttons.forEach((duplicate) => duplicate.remove());
-        if (!button) {
-          button = document.createElement('button');
-          button.type = 'button';
-          button.className = PRIORITY_ACTION_CLASS;
-          button.addEventListener('click', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            void updatePriorityRuleFromRow(panel, button.dataset.alertName, button.dataset.removeRule === 'true');
-          });
-          const neighbor = subject.parentElement?.querySelector(`.${GRAFANA_QUERY_BUTTON_CLASS}, .${COPY_BUTTON_CLASS}`);
-          (neighbor || subject).insertAdjacentElement('afterend', button);
-        }
-        const remove = settingsSnapshot?.priorityRules?.exactAlertNames?.includes(name) === true;
-        button.dataset.alertName = name;
-        button.dataset.removeRule = String(remove);
-        const label = remove ? '⚑ Убрать из приоритетных' : '⚑ В приоритетные';
-        if (button.textContent !== label) button.textContent = label;
-        button.title = remove ? 'Убрать алерт из приоритетных' : 'Добавить алерт в приоритетные';
-        button.setAttribute('aria-label', button.title);
-        button.disabled = priorityRuleUpdatePending;
-      }
-    }
+    return priorityUiApi.ensurePriorityActions();
   }
 
   function applyPriorityMarkers() {
-    ensurePriorityActions();
-    const enabled = isFeatureEnabled('priorityAlerts') && snapshotState.alertDataIndexReady;
-    for (const { root, index, show } of [
-      { root: getNeedsAckRoot(), index: null, show: enabled },
-      {
-        root: getAcknowledgedRoot(),
-        index: snapshotState.acknowledgedPriorityIndex,
-        show: enabled && Boolean(snapshotState.acknowledgedPriorityIndex)
-      }
-    ]) {
-      const childPanels = getChildAlertPanels(root), domIdCounts = new Map();
-      for (const panel of childPanels) {
-        const id = getPanelIdFromHeading(getChildHeading(panel));
-        if (id) domIdCounts.set(id, (domIdCounts.get(id) || 0) + 1);
-      }
-      for (const panel of childPanels) {
-        const title = getChildHeading(panel)?.querySelector('.panel-title');
-        const priority = show && resolveChildIndexedState(panel, null, index)?.priority === true;
-        ensurePriorityMarker(title, false, priority);
-      }
-      for (const panel of getGroupPanels(root)) {
-        const title = getPanelHeading(panel)?.querySelector('.panel-title');
-        ensurePriorityMarker(title, true, show && resolveGroupPriority(panel, index, domIdCounts));
-      }
-    }
-    applyAcknowledgedCollapse();
+    return priorityUiApi.applyPriorityMarkers();
   }
 
   function applyNeedsAckMarkersFromData(options = {}) {

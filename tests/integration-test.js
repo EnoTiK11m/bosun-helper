@@ -1209,6 +1209,7 @@ async function testActionTemplatesFollowTextareaRemount() {
     'src/bosun/alert-marker-cache.js',
     'src/bosun/dom-observers.js',
     'src/bosun/acknowledged-compact.js',
+    'src/bosun/priority-ui.js',
     'src/bosun/content.js'
   ]);
   await flushMicrotasks();

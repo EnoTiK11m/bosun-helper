@@ -135,6 +135,7 @@ for (const file of [
   'src/bosun/alert-marker-cache.js',
   'src/bosun/dom-observers.js',
   'src/bosun/acknowledged-compact.js',
+  'src/bosun/priority-ui.js',
   'src/bosun/toolbar.js',
   'src/bosun/content.js'
 ]) {
