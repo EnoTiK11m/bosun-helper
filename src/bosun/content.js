@@ -210,6 +210,8 @@
 
   const expectedExtensionClassStates = new WeakMap();
   const expectedExtensionClassNodes = new Set();
+  let expectedExtensionClassRevision = 0;
+  let expectedExtensionClassCleanupQueued = false;
   const sharedUtils = globalThis.BosunSilenceHiderSharedUtils || null;
   const promqlApi = globalThis.BosunHelperPromQL || null;
   const ruleGraphApi = globalThis.BosunHelperRuleGraph || null;
@@ -388,6 +390,22 @@
     autoRefreshForceReenableMs: AUTO_REFRESH_FORCE_REENABLE_MS
   }) || null;
 
+  function scheduleExpectedClassCleanup() {
+    if (expectedExtensionClassCleanupQueued) return;
+    expectedExtensionClassCleanupQueued = true;
+    const revision = expectedExtensionClassRevision;
+    Promise.resolve().then(() => {
+      expectedExtensionClassCleanupQueued = false;
+      // Повторная запись из observer callback должна дождаться следующей доставки mutations.
+      if (revision !== expectedExtensionClassRevision) {
+        scheduleExpectedClassCleanup();
+        return;
+      }
+      for (const node of expectedExtensionClassNodes) expectedExtensionClassStates.delete(node);
+      expectedExtensionClassNodes.clear();
+    });
+  }
+
   function setExtensionClass(element, className, enabled) {
     if (!element?.classList || typeof className !== 'string' || !className) return;
     const expected = Boolean(enabled);
@@ -399,7 +417,12 @@
     }
     states.set(className, expected);
     expectedExtensionClassNodes.add(element);
-    element.classList.toggle(className, expected);
+    try {
+      element.classList.toggle(className, expected);
+    } finally {
+      expectedExtensionClassRevision += 1;
+      scheduleExpectedClassCleanup();
+    }
   }
 
   function isActionPage() {
