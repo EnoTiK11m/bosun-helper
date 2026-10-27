@@ -15,3 +15,28 @@ jobs:
       - run: npm test
       - run: npm run test:browser
       - run: npm run check
+
+  promql-engine:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Проверка выражений на Prometheus 3.5.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/prometheus-3.5.0.linux-amd64.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 300 \
+            --output "$archive" \
+            https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+          printf '%s  %s\n' \
+            e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a \
+            "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" prometheus-3.5.0.linux-amd64/promtool
+          "$RUNNER_TEMP/prometheus-3.5.0.linux-amd64/promtool" --version
+          npm run test:promql-engine -- "$RUNNER_TEMP/prometheus-3.5.0.linux-amd64/promtool"
