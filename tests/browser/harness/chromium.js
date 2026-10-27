@@ -115,7 +115,7 @@ async function waitForJson(url, browserProcess, stderr) {
   throw new Error(`Browser debugging endpoint did not become ready: ${lastError?.message || 'timeout'}`);
 }
 
-async function withBrowserSession(run) {
+async function withBrowserSession(run, options = {}) {
   const executable = findBrowserExecutable();
   const context = checkContext('test:browser', { executable, argv: process.argv.slice(2) });
   const debugPort = await reservePort();
@@ -130,6 +130,7 @@ async function withBrowserSession(run) {
     '--no-first-run',
     '--no-default-browser-check',
     '--no-sandbox',
+    ...(options.browserArgs || []),
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${profileDirectory}`,
     'about:blank'

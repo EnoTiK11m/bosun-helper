@@ -1,0 +1,184 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const assert = require('node:assert/strict');
+const { CdpClient } = require('./harness/cdp-client');
+const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extension');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function bosunModel() {
+  const group = { Subject: 'synthetic group', Children: [{ State: { Id: 123 }, AlertKey: 'synthetic.alert{site=example}' }] };
+  globalThis.angular = { element(node) { return { scope: () => ({ group }),
+    isolateScope: () => ({ groups: node.getAttribute('ts-ack-group') === 'schedule.Groups.NeedAck' ? [group] : [] }) }; } };
+}
+function grafanaModel() {
+  let text = 'up', version = 1;
+  globalThis.__fixtureRunClicks = 0;
+  const model = { getValue: () => text, getVersionId: () => version, setValue(next) {
+    text = next; version++; document.querySelector('#editor textarea').value = next;
+  } };
+  document.querySelector('#editor textarea').value = text;
+  const editor = { getModel: () => model, getDomNode: () => document.getElementById('editor') };
+  globalThis.monaco = { editor: { getEditors: () => [editor], getModels: () => [model] } };
+  globalThis.__fixtureQuery = () => text;
+  document.getElementById('run').addEventListener('click', () => { __fixtureRunClicks++; });
+}
+const BOSUN_HTML = '<!doctype html><script>window.__fixtureForgery=false;' +
+  'window.addEventListener("bosun-helper-group-identity-result-v1",e=>{if(e.detail==="synthetic-untrusted")window.__fixtureForgery=true},true);' +
+  'window.dispatchEvent(new CustomEvent("bosun-helper-group-identity-result-v1",{detail:"synthetic-untrusted"}));</script>' +
+  '<nav class="navbar"><div class="container-fluid"></div></nav>' +
+  '<section ts-ack-group="schedule.Groups.NeedAck"><div class="panel-group"><div class="panel" id="fixture-group">' +
+  '<div class="panel-heading"><h4 class="panel-title"><span ng-bind="group.Subject">synthetic group</span>' +
+  '<span class="pull-right ng-binding">1 alert</span></h4></div></div></div></section>' +
+  '<section ts-ack-group="schedule.Groups.Acknowledged"><div class="panel-group"></div></section>' +
+  '<script>(' + bosunModel.toString() + ')();</script>';
+const GRAFANA_HTML = '<!doctype html><div class="query-row"><button>Code</button>' +
+  '<div id="editor" class="monaco-editor" style="display:block;width:320px;height:48px">' +
+  '<textarea class="inputarea monaco-mouse-cursor-text" role="textbox" style="width:300px;height:32px"></textarea></div>' +
+  '<button id="run">Run queries</button></div><script>(' + grafanaModel.toString() + ')();</script>';
+
+async function waitFor(test, label) {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) { const result = await test(); if (result) return result; await delay(40); }
+  throw Error('Synthetic MV3 timeout: ' + label);
+}
+async function value(client, expression, contextId) {
+  const response = await client.send('Runtime.evaluate', { expression, contextId, awaitPromise: true, returnByValue: true });
+  assert.ok(!response.exceptionDetails, 'Synthetic MV3 evaluation failed');
+  return response.result?.value;
+}
+
+module.exports = async function runSyntheticMv3({ browserVersion, root }) {
+  const browser = new CdpClient(browserVersion.webSocketDebuggerUrl);
+  const debugOrigin = 'http://' + new URL(browserVersion.webSocketDebuggerUrl).host;
+  const fixtures = [], pages = new Set(), installed = new Set();
+  async function createPage(url, intercept = true) {
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+    const target = await waitFor(async () => (await (await fetch(debugOrigin + '/json/list')).json()).find(item => item.id === targetId), 'target');
+    const page = { targetId, client: new CdpClient(target.webSocketDebuggerUrl), contexts: new Map(), errors: [], tasks: new Set(), closed: false };
+    pages.add(page);
+    const { client } = page;
+    client.events.set('Runtime.executionContextCreated', [event => page.contexts.set(event.context.id, event.context)]);
+    client.events.set('Runtime.executionContextDestroyed', [event => page.contexts.delete(event.executionContextId)]);
+    client.events.set('Runtime.executionContextsCleared', [() => page.contexts.clear()]);
+    client.events.set('Runtime.exceptionThrown', [() => page.errors.push('page exception')]);
+    await client.send('Runtime.enable'); await client.send('Page.enable');
+    if (intercept) {
+      client.events.set('Fetch.requestPaused', [event => {
+        const operation = (async () => {
+          const address = new URL(event.request.url);
+          assert.ok([CONFIG.bosunHosts[0], CONFIG.grafanaHost].includes(address.hostname));
+          assert.equal(event.request.method, 'GET', 'Fixture must not perform server-side actions');
+          const api = address.pathname.startsWith('/api/');
+          const body = api ? JSON.stringify({ Groups: { NeedAck: [], Acknowledged: [] } })
+            : address.hostname === CONFIG.grafanaHost ? GRAFANA_HTML : BOSUN_HTML;
+          await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
+            responseHeaders: [{ name: 'Content-Type', value: api ? 'application/json' : 'text/html; charset=utf-8' }],
+            body: Buffer.from(body).toString('base64') });
+        })();
+        page.tasks.add(operation);
+        operation.catch(() => { if (!page.closed) page.errors.push('interception failure'); }).finally(() => page.tasks.delete(operation));
+      }]);
+      await client.send('Fetch.enable', { patterns: ['bosun', 'grafana'].map(host => ({ urlPattern: `https://${host}.example.test/*` })) });
+    }
+    const loaded = client.once('Page.loadEventFired');
+    await client.send('Page.navigate', { url }); await loaded;
+    return page;
+  }
+  async function closePage(page) {
+    if (page.closed) return;
+    page.closed = true; page.client.events.clear();
+    await Promise.allSettled([...page.tasks]);
+    await browser.send('Target.closeTarget', { targetId: page.targetId });
+    await waitFor(async () => !(await browser.send('Target.getTargets')).targetInfos.some(target => target.targetId === page.targetId), 'closed target disposal');
+    page.client.close(); pages.delete(page);
+  }
+  async function isolated(page, id) {
+    return waitFor(async () => {
+      for (const context of page.contexts.values()) {
+        const found = await value(page.client, `globalThis.chrome?.runtime?.id === ${JSON.stringify(id)}`, context.id);
+        if (found) { assert.equal(context.auxData.isDefault, false); return context.id; }
+      }
+      return null;
+    }, 'native isolated context');
+  }
+  const load = async fixture => {
+    const result = await browser.send('Extensions.loadUnpacked', { path: fixture.directory });
+    assert.match(result.id, /^[a-p]{32}$/); installed.add(result.id); return result.id;
+  };
+  try {
+    const fixture = buildSyntheticExtension(root); fixtures.push(fixture);
+    const id = await load(fixture);
+    const storage = await createPage(`chrome-extension://${id}/mv3-host.html`, false);
+    await waitFor(() => value(storage.client, 'Boolean(globalThis.chrome?.storage?.local)'), 'native storage host');
+    const settings = {};
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'src/settings/settings.js'), 'utf8'), settings);
+    const api = settings.BosunHelperSettings;
+    const seed = { bosunSettingsSchemaVersion: api.SCHEMA_VERSION };
+    for (const item of api.SCHEMA) seed[item.storageKey] = item.path.startsWith('features.') ? false
+      : item.path === 'priorityRules.exactAlertNames' ? [] : item.defaultValue;
+    await value(storage.client, `chrome.storage.local.set(${JSON.stringify(seed)}).then(()=>true)`);
+    const a = await createPage(`https://${CONFIG.bosunHosts[0]}/`);
+    const contextA = await isolated(a, id);
+    await waitFor(() => value(a.client, 'Boolean(globalThis.BosunHelperDomObservers && __bosunMv3Probe.listeners())', contextA), 'Bosun startup');
+    assert.equal(await value(a.client, 'typeof globalThis.BosunHelperSettings'), 'undefined', 'MAIN must not see isolated providers');
+    assert.equal(await value(a.client, 'window.__fixtureForgery'), false, 'Early MAIN guard must precede page handlers');
+    const identity = await value(a.client, 'BosunHelperGroupIdentity.read(document.getElementById("fixture-group"))', contextA);
+    assert.deepEqual(identity, { section: 'NeedAck', children: [{ id: '123', key: 'synthetic.alert{site=example}' }] });
+    const docA = await value(a.client, '__bosunMv3Probe.id', contextA);
+    async function signal() {
+      const nonce = crypto.randomUUID();
+      await value(storage.client, `chrome.storage.local.set({__mv3_probe_request:${JSON.stringify(nonce)}}).then(()=>true)`);
+      await delay(150);
+      return value(storage.client, `chrome.storage.local.get(null).then(data=>Object.keys(data).filter(key=>key.startsWith(${JSON.stringify('__mv3_probe_reply:' + nonce + ':')})))`);
+    }
+    assert.ok((await signal()).some(key => key.includes(':' + docA + ':')), 'Live native callback positive control');
+    const request = 'native-mv3-query';
+    await value(storage.client, `chrome.storage.local.set({${JSON.stringify('bosunGrafanaPendingQueryV2:' + request)}:{query:'sum(up)',run:false,createdAt:Date.now()}}).then(()=>true)`);
+    const grafana = await createPage(CONFIG.grafanaPanelUrl + '&bosunHelperRequest=' + request);
+    await isolated(grafana, id);
+    await waitFor(() => value(grafana.client, 'globalThis.__fixtureQuery?.() === "sum(up)"'), 'native Grafana MAIN bridge');
+    assert.equal(await value(grafana.client, '__fixtureRunClicks'), 0, 'Insert-only handoff must never run queries');
+    assert.equal(await value(grafana.client, 'window.__bosunHelperGrafanaBridgeInstalledV2'), true);
+    await waitFor(() => value(grafana.client, '!new URL(location.href).searchParams.has("bosunHelperRequest")'), 'consume-once URL cleanup');
+    const pending = await value(storage.client, `chrome.storage.local.get(${JSON.stringify('bosunGrafanaPendingQueryV2:' + request)}).then(data=>Object.keys(data).length)`);
+    assert.equal(pending, 0);
+    await closePage(a);
+    assert.ok(!(await browser.send('Target.getTargets')).targetInfos.some(target => target.targetId === a.targetId));
+    const b = await createPage(`https://${CONFIG.bosunHosts[0]}/?generation=second`);
+    const contextB = await isolated(b, id);
+    await waitFor(() => value(b.client, '__bosunMv3Probe.listeners() > 0', contextB), 'replacement native listeners');
+    const docB = await value(b.client, '__bosunMv3Probe.id', contextB); assert.notEqual(docA, docB);
+    const replies = await signal();
+    assert.ok(replies.some(key => key.includes(':' + docB + ':')), 'Replacement callback positive control');
+    assert.ok(replies.every(key => !key.includes(':' + docA + ':')), 'Closed target must not receive native storage callbacks');
+    for (const page of [b, grafana]) assert.deepEqual(page.errors, []);
+    assert.deepEqual(a.errors, []);
+    await closePage(b); await closePage(grafana); await closePage(storage);
+    await browser.send('Extensions.uninstall', { id }); installed.delete(id);
+    const missing = buildSyntheticExtension(root); fixtures.push(missing);
+    fs.unlinkSync(path.join(missing.directory, 'src/shared/sound.js'));
+    await assert.rejects(async () => {
+      const result = await browser.send('Extensions.loadUnpacked', { path: missing.directory });
+      if (result.id) installed.add(result.id);
+    }, error => /src[\\/]shared[\\/]sound\.js/.test(error.message), 'Chrome must reject the missing manifest script, not a CDP timeout');
+    const unguarded = buildSyntheticExtension(root); fixtures.push(unguarded);
+    fs.writeFileSync(path.join(unguarded.directory, 'src/bosun/group-identity-page.js'), '(() => {})();\n');
+    const badId = await load(unguarded);
+    const bad = await createPage(`https://${CONFIG.bosunHosts[0]}/`);
+    const badContext = await isolated(bad, badId);
+    await waitFor(() => value(bad.client, 'Boolean(globalThis.BosunHelperGroupIdentity)', badContext), 'unguarded isolated delivery');
+    assert.equal(await value(bad.client, 'BosunHelperGroupIdentity.read(document.getElementById("fixture-group"))', badContext), null,
+      'Missing MAIN guard must fail closed');
+    assert.deepEqual(bad.errors, []);
+    await closePage(bad);
+    console.log(`Synthetic MV3 passed (${browserVersion.Browser}: native worlds/identity/storage/Grafana/disposal and negative fixtures).`);
+  } finally {
+    for (const page of [...pages]) await closePage(page);
+    for (const id of installed) await browser.send('Extensions.uninstall', { id });
+    browser.close();
+    for (const fixture of fixtures) fixture.cleanup();
+  }
+};

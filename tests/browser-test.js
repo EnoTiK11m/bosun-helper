@@ -68,7 +68,7 @@ const runAngularGroupIdentityAssertions = require('./browser/group-identity')({ 
 
 const runPrimeMarkerStartupAssertions = require('./browser/marker-startup')({ readTestScript, instrumentContentSource });
 
-async function runBrowserAssertions(client) {
+async function runBrowserAssertions(client, browserVersion) {
   await runAcknowledgedCompactAssertions({ client, evaluate, instrumentContentSource, root });
   await runPrimeMarkerStartupAssertions(client);
   await runStartupLifecycleAssertions({ client, readTestScript });
@@ -136,6 +136,7 @@ async function runBrowserAssertions(client) {
   await runSnapshotStateAssertions({ client, contentSource, alertsDataSource });
 
   await runGrafanaEditorHandoffScenarios({ client, handoffSource, grafanaPageSource, legacyFixtures, stateExprFallbackResult, expectedMergeQueries });
+  await require('./browser/synthetic-mv3')({ browserVersion, root });
 }
 
 async function main() {
@@ -146,10 +147,10 @@ async function main() {
     else if (process.argv.includes('--single-alert-age-empty-section-regression')) await runAngularGroupIdentityAssertions(client, false, false, true);
     else if (process.argv.includes('--single-alert-age-source-regression')) await runAngularGroupIdentityAssertions(client, false, true);
     else if (process.argv.includes('--single-alert-age-subject-regression')) await runAngularGroupIdentityAssertions(client, true);
-    else await runBrowserAssertions(client);
+    else await runBrowserAssertions(client, browserVersion);
     writeBrowserReport(context, browserVersion.Browser);
     console.log(`Browser test passed (${path.basename(executable)}, ${browserVersion.Browser}, ${context.scope})`);
-  });
+  }, { browserArgs: ['--enable-unsafe-extension-debugging', '--disable-background-networking'] });
 }
 
 main().catch((error) => {
