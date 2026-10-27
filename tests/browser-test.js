@@ -99,7 +99,8 @@ async function runBrowserAssertions(client, browserVersion) {
     readTestScript('src/grafana/grafana-page.js')
   );
   const promqlSource = readTestScript('src/grafana/promql.js');
-  const ruleGraphSource = readTestScript('src/grafana/bosun-rule-graph.js');
+  const ruleGraphSource = readTestScript('src/grafana/rule-graph-parser.js') + '\n' +
+    readTestScript('src/grafana/bosun-rule-graph.js');
   const contentSource = instrumentContentSource(
     readTestScript('src/bosun/content.js')
   );

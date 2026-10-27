@@ -11,6 +11,7 @@ const executable = process.argv[2] || process.env.PROMTOOL;
 if (!executable) throw new Error('Pass a local promtool executable or set PROMTOOL.');
 const context = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/grafana/promql.js'), 'utf8'), context);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/grafana/rule-graph-parser.js'), 'utf8'), context);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/grafana/bosun-rule-graph.js'), 'utf8'), context);
 const api = context.BosunHelperPromQL;
 const guard = 'sum by (name, zone) (sum by (account, name, zone) (session_bound) and on (account) (max_over_time(count by (account) (session_bound{account!~"retired|sandbox"})[24h:10m]) > 1))';

@@ -49,11 +49,21 @@ const a = scripts.indexOf('src/shared/sound.js');
 const b = scripts.indexOf('src/bosun/alerts-data.js');
 [scripts[a], scripts[b]] = [scripts[b], scripts[a]];
 validateManifestContract(independent);
-// Матрица поставки должна покрывать каждое расширение global API, захватываемое composition root.
+// Матрица поставки покрывает composition root и достижимые зависимости его providers.
 const content = fs.readFileSync(path.join(root, 'src/bosun/content.js'), 'utf8');
-const captures = new Set([...content.matchAll(/globalThis\.(Bosun(?:Helper|SilenceHider)[A-Za-z]+)/g)].map(match => match[1]));
+const readCaptures = source => [...source.matchAll(/globalThis\.(Bosun(?:Helper|SilenceHider)[A-Za-z]+)/g)]
+  .filter(match => !/^\s*=(?!=)/.test(source.slice(match.index + match[0].length))).map(match => match[1]);
+const captures = new Set(readCaptures(content));
+const sources = new Map();
+for (const file of BOSUN_PROVIDERS.filter(file => file.startsWith('src/'))) {
+  const text = fs.readFileSync(path.join(root, file), 'utf8');
+  for (const match of text.matchAll(/globalThis\.(Bosun[A-Za-z]+)\s*=/g)) sources.set(match[1], text);
+}
+for (const name of captures) {
+  const source = sources.get(name);
+  if (source) for (const dependency of readCaptures(source)) captures.add(dependency);
+}
 for (const name of ['BosunHelperLocalConfig', 'BosunHelperGroupIdentity', 'BosunHelperSingleAlertAgeDiagnostics']) captures.delete(name);
-const provided = new Set(BOSUN_PROVIDERS.filter(file => file.startsWith('src/')).flatMap(file =>
-  [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/globalThis\.(Bosun[A-Za-z]+)\s*=/g)].map(match => match[1])));
+const provided = new Set(sources.keys());
 assert.deepEqual([...captures].sort(), [...provided].sort(), 'Captured providers and manifest contract must agree');
 console.log(`Manifest contract tests passed (${rejected} rejected mutations, independent reorder and capture coverage).`);

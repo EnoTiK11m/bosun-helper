@@ -25,6 +25,7 @@ function loadApi(rejectGenerated = false) {
     context.BosunHelperPromQL.applyAlertTagsToPromQuery = (query, ...args) =>
       query.startsWith('label_replace(') ? '' : transform(query, ...args);
   }
+  vm.runInNewContext(fs.readFileSync('src/grafana/rule-graph-parser.js', 'utf8'), context);
   vm.runInNewContext(fs.readFileSync('src/grafana/bosun-rule-graph.js', 'utf8'), context, {
     filename: 'src/grafana/bosun-rule-graph.js'
   });
@@ -83,7 +84,8 @@ async function flushMicrotasks() {
 }
 
 async function run() {
-  const moduleSource = fs.readFileSync('src/grafana/bosun-rule-graph.js', 'utf8');
+  const moduleSource = fs.readFileSync('src/grafana/bosun-rule-graph.js', 'utf8') +
+    fs.readFileSync('src/grafana/rule-graph-parser.js', 'utf8');
   assert.ok(!/chrome\.storage|localStorage|sessionStorage/.test(moduleSource));
   assert.ok(!/console\.(?:log|warn|error)/.test(moduleSource), 'Resolver must not log raw source or queries');
   const api = loadApi();

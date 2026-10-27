@@ -16,6 +16,7 @@ const BOSUN_PROVIDERS = Object.freeze([
   'src/bosun/needack-baseline.js',
   'src/bosun/needack-severity.js',
   'src/grafana/promql.js',
+  'src/grafana/rule-graph-parser.js',
   'src/grafana/bosun-rule-graph.js',
   'src/bosun/page-utils.js',
   'src/shared/styles.js',
@@ -40,6 +41,7 @@ const BOSUN_EDGES = Object.freeze([
   ...BOSUN_PROVIDERS.map(provider => Object.freeze([provider, CONTENT])),
   // Rule graph захватывает PromQL во время IIFE, до composition root.
   Object.freeze(['src/grafana/promql.js', 'src/grafana/bosun-rule-graph.js']),
+  Object.freeze(['src/grafana/rule-graph-parser.js', 'src/grafana/bosun-rule-graph.js']),
   // Сохранены прежние консервативные ограничения manifest, хотя factories получают store явно.
   Object.freeze(['src/settings/settings.js', 'src/settings/settings-ui.js']),
   Object.freeze(['src/settings/settings.js', 'src/bosun/action-templates.js'])

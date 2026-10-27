@@ -29,7 +29,7 @@ function expression(fixture) {
 
 function load() {
   const context = vm.createContext({});
-  for (const file of ['promql.js', 'bosun-rule-graph.js']) {
+  for (const file of ['promql.js', 'rule-graph-parser.js', 'bosun-rule-graph.js']) {
     vm.runInContext(fs.readFileSync(`src/grafana/${file}`, 'utf8'), context);
   }
   return { graph: context.BosunHelperRuleGraph, promql: context.BosunHelperPromQL };

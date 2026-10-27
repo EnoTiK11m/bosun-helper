@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 
 const context = vm.createContext({});
-for (const file of ['promql.js', 'bosun-rule-graph.js']) {
+for (const file of ['promql.js', 'rule-graph-parser.js', 'bosun-rule-graph.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/grafana', file), 'utf8'), context);
 }
 const graph = context.BosunHelperRuleGraph;

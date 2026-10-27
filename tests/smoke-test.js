@@ -118,6 +118,7 @@ for (const file of [
   'src/bosun/needack-baseline.js',
   'src/bosun/needack-severity.js',
   'src/grafana/promql.js',
+  'src/grafana/rule-graph-parser.js',
   'src/grafana/bosun-rule-graph.js',
   'src/bosun/page-utils.js',
   'src/shared/styles.js',
