@@ -2573,10 +2573,10 @@
   function applyPrimeMarkerPresentation() {
     const entry = pendingPrimePresentation;
     if (!markerSettingsReady || !entry?.payload) return;
-    const age = Date.now() - entry.startedAt;
+    const age = Date.now() - entry.receivedAt;
     if (!isDashboardEnhancementsPage() || entry.lifecycle !== markerPresentationLifecycle ||
       entry.controller?.signal.aborted || entry.applyVersion !== snapshotState.alertsPayloadApplyVersion ||
-      age < 0 || age > DATA_REFRESH_MS) {
+      !Number.isFinite(entry.receivedAt) || age < 0 || age > DATA_REFRESH_MS) {
       pendingPrimePresentation = null;
       return;
     }
@@ -2604,7 +2604,7 @@
     if (primedAlertsPayload || !isDashboardEnhancementsPage()) return;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const entry = {
-      startedAt: Date.now(),
+      receivedAt: null,
       applyVersion: snapshotState.alertsPayloadApplyVersion,
       lifecycle: markerPresentationLifecycle,
       controller,
@@ -2613,6 +2613,7 @@
     primedAlertsPayload = entry;
     pendingPrimePresentation = entry;
     entry.promise.then((payload) => {
+      entry.receivedAt = Date.now();
       entry.payload = payload;
       if (isDashboardEnhancementsPage() && snapshotState.alertsPayloadApplyVersion === entry.applyVersion &&
         entry.lifecycle === markerPresentationLifecycle && !entry.controller?.signal.aborted) {
@@ -2622,13 +2623,16 @@
       applyPrimeMarkerPresentation();
     }).catch(() => {
       if (pendingPrimePresentation === entry) pendingPrimePresentation = null;
+      if (primedAlertsPayload === entry && entry.receivedAt === null) primedAlertsPayload = null;
     });
   }
 
   function consumeAlertsPayload(options = {}) {
     const entry = primedAlertsPayload;
     primedAlertsPayload = null;
-    if (entry && Date.now() - entry.startedAt <= DATA_REFRESH_MS) {
+    const age = entry?.receivedAt == null ? null : Date.now() - entry.receivedAt;
+    // Ожидание ответа не делает ещё не полученные данные устаревшими и не требует второго запроса.
+    if (entry && (age === null || (age >= 0 && age <= DATA_REFRESH_MS))) {
       if (options.signal?.aborted) entry.controller?.abort?.();
       const onAbort = () => entry.controller?.abort?.();
       options.signal?.addEventListener?.('abort', onAbort, { once: true });

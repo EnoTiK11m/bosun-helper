@@ -44,6 +44,7 @@ function instrumentContentSource(source) {
     runDomRefreshPass,
     getLastActionMessageText,
     applyAlertsPayload,
+    consumeAlertsPayload,
     startupState: () => ({ version: snapshotState.alertsPayloadApplyVersion, ready: snapshotState.alertDataIndexReady,
       owner: snapshotState.latestAlertsTrackerOwner, role: refreshCoordinatorApi?.getRole?.() }),
     applySettingsSnapshot,

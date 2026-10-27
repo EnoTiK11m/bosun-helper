@@ -13,16 +13,21 @@ async function runPrimeMarkerStartupAssertions(client) {
   sources.content = instrumentContentSource(readTestScript('src/bosun/content.js'));
   const results = await evaluate(client, `(${(async function (sources) {
     const results = {};
-    for (const scenario of ['orphan', 'single', 'active-peer', 'late-settings', 'expired-settings', 'expired-fetch',
+    for (const scenario of ['orphan', 'single', 'active-peer', 'late-settings', 'expired-settings', 'slow-fresh-fetch', 'slow-no-note-fetch',
+      'pending-consume', 'fresh-consume', 'expired-payload-consume',
+      'two-timeout-fetch', 'failed-prime-consume', 'prime-presentation-error',
       'newer-snapshot', 'route', 'route-return', 'pagehide', 'invalid-payload', 'ambiguous']) {
       const frame = document.createElement('iframe'); frame.src = '/';
       await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); });
       const win = frame.contentWindow, doc = frame.contentDocument;
       win.sessionStorage.removeItem('bosunAlertMarkerCacheV1');
-      let now = 0, nextTimer = 0, dropNextRead = false, releaseSettings;
+      let now = 0, nextTimer = 0, dropNextRead = false, releaseSettings, firstMarkerAt = null;
       const timers = new Map(), stored = {}, requests = [], writes = [];
       const effects = { baseline: 0, sound: 0, add: 0, reconcile: 0, published: 0 };
-      const drain = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
+      const drain = async () => {
+        for (let i = 0; i < 100; i++) await Promise.resolve();
+        if (firstMarkerAt === null && doc.querySelector('.bosun-has-note-icon, .bosun-old-no-note-icon')) firstMarkerAt = now;
+      };
       const advance = async target => {
         await drain();
         for (;;) {
@@ -37,6 +42,7 @@ async function runPrimeMarkerStartupAssertions(client) {
         timers.set(++nextTimer, { fn, at: now + Number(delay) }); return nextTimer;
       };
       win.clearTimeout = id => timers.delete(id);
+      win.Math.random = () => 0;
       const RealDate = win.Date;
       win.Date = class extends RealDate { static now() { return now; } };
       const storage = {
@@ -74,6 +80,9 @@ async function runPrimeMarkerStartupAssertions(client) {
         State: { Id: 7000 + n, Alert: 'synthetic.startup',
           AlertKey: 'synthetic.startup{host=node' + n + ',disk-name=/,cluster=two words}',
           CurrentStatus: 'warning', Actions: [{ Type: 'Note' }] } }));
+      if (scenario === 'slow-no-note-fetch') for (const row of rows) {
+        row.Ago = new RealDate(-60000).toISOString(); row.State.Actions = [];
+      }
       const ack = { ...rows[0], Subject: 'synthetic acknowledged', State: { ...rows[0].State, Id: 7010 },
         AlertKey: 'synthetic.startup{host=ack}', };
       ack.State.AlertKey = ack.AlertKey;
@@ -99,11 +108,24 @@ async function runPrimeMarkerStartupAssertions(client) {
           bodies.push({ panel, body });
         }
       }
-      win.fetch = () => new Promise(resolve => {
+      win.fetch = (_url, options = {}) => new Promise((resolve, reject) => {
         requests.push(now);
-        win.setTimeout(() => resolve({ ok: true, headers: { get: () => null },
-          text: async () => JSON.stringify(scenario === 'invalid-payload' ? { Groups: { NeedAck: {} } } : payload)
-        }), scenario === 'expired-fetch' ? 4100 : requests.length === 1 ? 790 : 812);
+        const request = requests.length;
+        const wait = scenario === 'two-timeout-fetch' && request <= 2 ? 30000
+          : scenario === 'failed-prime-consume' && request <= 3 ? 100
+          : ['slow-fresh-fetch', 'slow-no-note-fetch', 'pending-consume', 'fresh-consume', 'expired-payload-consume'].includes(scenario) && request === 1
+            ? 4100 : request === 1 ? 790 : 812;
+        const onAbort = () => {
+          win.clearTimeout(timer);
+          reject(new win.DOMException('Synthetic cancelled request', 'AbortError'));
+        };
+        const timer = win.setTimeout(() => {
+          options.signal?.removeEventListener('abort', onAbort);
+          if (scenario === 'failed-prime-consume' && request <= 3) return reject(new Error('Synthetic network failure'));
+          resolve({ ok: true, headers: { get: () => null },
+            text: async () => JSON.stringify(scenario === 'invalid-payload' ? { Groups: { NeedAck: {} } } : payload) });
+        }, wait);
+        options.signal?.addEventListener('abort', onAbort, { once: true });
       });
       win.eval(sources.settings); win.eval(sources.alerts); win.eval(sources.severity); win.eval(sources.priority);
       const settings = JSON.parse(JSON.stringify(win.BosunHelperSettings.DEFAULTS));
@@ -120,11 +142,15 @@ async function runPrimeMarkerStartupAssertions(client) {
       win.BosunHelperNewAlertTracker = { createNewAlertTracker: () => ({ start() {}, add() { effects.add++; },
         reconcile(_payload, allowed) { if (allowed()) effects.reconcile++; } }) };
       win.BosunHelperLocalConfig = { bosunHosts: [win.location.host] };
-      await advance(810); win.eval(sources.content);
+      await advance(810);
+      win.eval(scenario === 'prime-presentation-error' ? sources.content.replace(
+        'function applyPrimeMarkerPresentation() {',
+        "function applyPrimeMarkerPresentation() { if (pendingPrimePresentation?.payload) throw new Error('Synthetic prime presentation failure');") : sources.content);
       const hooks = win.__BosunHelperBrowserTest;
       const state = () => ({ ...hooks.startupState(), indexGeneration: hooks.snapshotStateForTest().alertMarkerIndexGeneration,
         priority: doc.querySelectorAll('.bosun-priority-marker').length,
-        note: doc.querySelectorAll('.bosun-has-note-icon').length });
+        note: doc.querySelectorAll('.bosun-has-note-icon').length,
+        noNote: doc.querySelectorAll('.bosun-old-no-note-icon').length });
       if (scenario === 'route' || scenario === 'route-return') {
         win.history.pushState({}, '', '/action?type=note'); hooks.handleRouteChange();
         if (scenario === 'route-return') win.history.pushState({}, '', '/');
@@ -141,8 +167,27 @@ async function runPrimeMarkerStartupAssertions(client) {
         hooks.snapshotStateForTest().childHasNoteById.size === 0
       );
       if (scenario === 'late-settings') { await advance(2000); releaseSettings(); await drain(); }
-      if (scenario === 'expired-settings') { await advance(4900); releaseSettings(); await drain(); }
-      if (scenario === 'expired-fetch') await advance(4910);
+      if (scenario === 'expired-settings') { await advance(5700); releaseSettings(); await drain(); }
+      if (scenario === 'slow-fresh-fetch' || scenario === 'slow-no-note-fetch') await advance(4910);
+      if (scenario === 'two-timeout-fetch') await advance(12000);
+      if (scenario === 'failed-prime-consume') {
+        await advance(3000);
+        const consumed = hooks.consumeAlertsPayload();
+        await advance(4000);
+        if (!(await consumed)?.Groups) throw Error('Failed prime must allow a fresh read');
+      }
+      if (scenario === 'prime-presentation-error') {
+        await advance(1700);
+        const consumed = hooks.consumeAlertsPayload();
+        await advance(3000);
+        if (!(await consumed)?.Groups) throw Error('Presentation failure must preserve the successful response');
+      }
+      if (scenario === 'pending-consume' || scenario === 'fresh-consume' || scenario === 'expired-payload-consume') {
+        await advance(scenario === 'pending-consume' ? 4860 : scenario === 'fresh-consume' ? 4910 : 9010);
+        const consumed = hooks.consumeAlertsPayload();
+        await advance(scenario === 'expired-payload-consume' ? 10000 : 6000);
+        if ((await consumed)?.Groups?.NeedAck?.length !== 3) throw Error('Prime consumption shape changed');
+      }
       const early = state(), earlyEffects = { ...effects }, earlyRequests = requests.slice();
       const leaseUnchanged = JSON.stringify(stored[leaseKey]) === originalLease;
       if (scenario === 'orphan') {
@@ -169,8 +214,9 @@ async function runPrimeMarkerStartupAssertions(client) {
         await advance(16000);
         if (old.getRole() !== 'leader' || state().role !== 'follower') throw Error('Prime must not steal an active peer lease');
       }
+      if (['two-timeout-fetch', 'slow-fresh-fetch', 'slow-no-note-fetch'].includes(scenario)) await advance(15832);
       results[scenario] = { beforeSettings, early, earlyEffects, earlyRequests, leaseUnchanged, stalePrimeDiscarded,
-        afterRefresh: state(), requests: requests.slice(), effects: { ...effects } };
+        afterRefresh: state(), requests: requests.slice(), effects: { ...effects }, firstMarkerAt };
       old.stop(); win.dispatchEvent(new win.PageTransitionEvent('pagehide', { persisted: false })); frame.remove();
     }
     return results;
@@ -195,7 +241,27 @@ async function runPrimeMarkerStartupAssertions(client) {
   assert.deepStrictEqual(results.single.earlyRequests, [810], 'Leader must reuse the existing in-flight prime');
   assert.strictEqual(results.single.early.priority, 4);
   assert.strictEqual(results.single.earlyEffects.baseline, 1, 'Only normal coordinator acceptance may process baseline');
-  for (const scenario of ['expired-settings', 'expired-fetch', 'newer-snapshot', 'route', 'route-return', 'pagehide', 'invalid-payload']) {
+  for (const scenario of ['slow-fresh-fetch', 'pending-consume', 'fresh-consume']) {
+    assert.strictEqual(results[scenario].early.priority, 4, scenario + ': freshly received slow response was discarded');
+    assert.strictEqual(results[scenario].early.note, 3);
+    assert.deepStrictEqual(results[scenario].earlyRequests, [810], scenario + ': prime reuse must not issue a second request');
+    assert.deepStrictEqual(results[scenario].earlyEffects, { baseline: 0, sound: 0, add: 0, reconcile: 0, published: 1 });
+    assert.strictEqual(results[scenario].leaseUnchanged, true);
+  }
+  assert.deepStrictEqual(results['expired-payload-consume'].earlyRequests, [810, 9010], 'A truly expired response must be fetched again');
+  assert.strictEqual(results['two-timeout-fetch'].early.priority, 4, 'Fresh retry response must paint before lease expiry');
+  assert.strictEqual(results['two-timeout-fetch'].early.note, 3);
+  assert.deepStrictEqual(results['two-timeout-fetch'].earlyRequests, [810, 5660, 10860]);
+  assert.deepStrictEqual(results['two-timeout-fetch'].requests, [810, 5660, 10860], 'Coordinator must reuse the fresh third attempt');
+  assert.strictEqual(results['two-timeout-fetch'].firstMarkerAt, 11672);
+  assert.strictEqual(results['slow-fresh-fetch'].firstMarkerAt, 4910);
+  assert.strictEqual(results['slow-no-note-fetch'].firstMarkerAt, 4910);
+  assert.strictEqual(results['slow-no-note-fetch'].early.noNote, 3);
+  assert.strictEqual(results['slow-no-note-fetch'].early.note, 0);
+  assert.deepStrictEqual(results['slow-no-note-fetch'].earlyRequests, [810]);
+  assert.deepStrictEqual(results['failed-prime-consume'].earlyRequests, [810, 1260, 2060, 3000]);
+  assert.deepStrictEqual(results['prime-presentation-error'].earlyRequests, [810], 'Presentation failure must not cause another network request');
+  for (const scenario of ['expired-settings', 'newer-snapshot', 'route', 'route-return', 'pagehide', 'invalid-payload']) {
     assert.strictEqual(results[scenario].early.priority, 0, scenario + ': rejected prime must not paint');
   }
   assert.strictEqual(results.ambiguous.early.priority, 1, 'Only the independent Acknowledged group remains Priority');

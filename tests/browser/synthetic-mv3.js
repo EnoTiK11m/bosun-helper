@@ -55,10 +55,11 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
   const browser = new CdpClient(browserVersion.webSocketDebuggerUrl);
   const debugOrigin = 'http://' + new URL(browserVersion.webSocketDebuggerUrl).host;
   const fixtures = [], pages = new Set(), installed = new Set();
-  async function createPage(url, intercept = true) {
+  async function createPage(url, intercept = true, fixtureOptions = {}) {
     const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
     const target = await waitFor(async () => (await (await fetch(debugOrigin + '/json/list')).json()).find(item => item.id === targetId), 'target');
-    const page = { targetId, client: new CdpClient(target.webSocketDebuggerUrl), contexts: new Map(), errors: [], tasks: new Set(), closed: false };
+    const page = { targetId, client: new CdpClient(target.webSocketDebuggerUrl), contexts: new Map(), errors: [], tasks: new Set(), closed: false,
+      alertsRequests: 0, alertsReceivedAt: null };
     pages.add(page);
     const { client } = page;
     client.events.set('Runtime.executionContextCreated', [event => page.contexts.set(event.context.id, event.context)]);
@@ -73,7 +74,13 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
           assert.ok([CONFIG.bosunHosts[0], CONFIG.grafanaHost].includes(address.hostname));
           assert.equal(event.request.method, 'GET', 'Fixture must not perform server-side actions');
           const api = address.pathname.startsWith('/api/');
-          const body = api ? JSON.stringify({ Groups: { NeedAck: [], Acknowledged: [] } })
+          const alerts = address.pathname === '/api/alerts';
+          if (alerts) {
+            page.alertsRequests++;
+            if (fixtureOptions.delayMs && page.alertsRequests === 1) await delay(fixtureOptions.delayMs);
+            page.alertsReceivedAt = Date.now();
+          }
+          const body = api ? JSON.stringify(alerts && fixtureOptions.payload || { Groups: { NeedAck: [], Acknowledged: [] } })
             : address.hostname === CONFIG.grafanaHost ? GRAFANA_HTML : BOSUN_HTML;
           await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
             responseHeaders: [{ name: 'Content-Type', value: api ? 'application/json' : 'text/html; charset=utf-8' }],
@@ -165,6 +172,27 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.deepEqual(a.errors, []);
     await closePage(b); await closePage(grafana); await closePage(storage);
     await browser.send('Extensions.uninstall', { id }); installed.delete(id);
+    const slowFixture = buildSyntheticExtension(root); fixtures.push(slowFixture);
+    const slowId = await load(slowFixture);
+    const slowStorage = await createPage(`chrome-extension://${slowId}/mv3-host.html`, false);
+    const leaseKey = 'bosunAlertsCoordinatorV1:lease:https://' + CONFIG.bosunHosts[0];
+    const lease = { version: 1, tabId: 'synthetic-foreign-owner', term: 'synthetic-foreign-term', expiresAt: Date.now() + 60000 };
+    await value(slowStorage.client, `chrome.storage.local.set(${JSON.stringify({ ...seed, [leaseKey]: lease })}).then(()=>true)`);
+    const slowPayload = { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: [{
+      AlertKey: 'synthetic.alert{site=example}', Subject: 'synthetic child', Ago: new Date(Date.now() - 60000).toISOString(),
+      State: { Id: 123, AlertKey: 'synthetic.alert{site=example}', CurrentStatus: 'warning', Actions: [] }
+    }] }], Acknowledged: [] } };
+    const slow = await createPage(`https://${CONFIG.bosunHosts[0]}/?slow-prime=1`, true, { delayMs: 4050, payload: slowPayload });
+    await isolated(slow, slowId);
+    await waitFor(() => value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'),
+      'fresh slow prime marker before foreign lease expires');
+    assert.equal(slow.alertsRequests, 1, 'Native MV3 slow prime must not trigger duplicate fetch');
+    assert.ok(Date.now() - slow.alertsReceivedAt < 2000, 'Marker must follow receipt, not a later poll');
+    assert.deepEqual(await value(slowStorage.client, `chrome.storage.local.get(${JSON.stringify(leaseKey)}).then(data=>data[${JSON.stringify(leaseKey)}])`), lease,
+      'Prime presentation must not change a foreign lease');
+    assert.deepEqual(slow.errors, []);
+    await closePage(slow); await closePage(slowStorage);
+    await browser.send('Extensions.uninstall', { id: slowId }); installed.delete(slowId);
     const missing = buildSyntheticExtension(root); fixtures.push(missing);
     fs.unlinkSync(path.join(missing.directory, 'src/shared/sound.js'));
     await assert.rejects(async () => {
@@ -181,7 +209,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       'Missing MAIN guard must fail closed');
     assert.deepEqual(bad.errors, []);
     await closePage(bad);
-    console.log(`Synthetic MV3 passed (${browserVersion.Browser}: native worlds/identity/storage/Grafana/disposal and negative fixtures).`);
+    console.log(`Synthetic MV3 passed (${browserVersion.Browser}: native worlds/identity/storage/Grafana/disposal, slow prime and negative fixtures).`);
   } finally {
     for (const page of [...pages]) await closePage(page);
     for (const id of installed) await browser.send('Extensions.uninstall', { id });
