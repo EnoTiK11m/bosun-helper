@@ -775,6 +775,35 @@ async function testGrafanaBridgeAuthenticationAndSingleton() {
   assert.strictEqual(response.message.result?.via, 'codemirror-view');
   assert.strictEqual(editor.value, 'up', 'Authenticated bridge request did not update the editor');
 
+  const fixedNow = 1_000_000;
+  harness.context.Date = class extends Date { static now() { return fixedNow; } };
+  const boundaries = [
+    { query: 'm'.repeat(100000), ahead: 120000, ok: true },
+    { query: 'm'.repeat(100001), ahead: 120000, reason: 'query-too-large' },
+    { query: '🙂'.repeat(50000), ahead: 120000, ok: true },
+    { query: '🙂'.repeat(50001), ahead: 120000, reason: 'query-too-large' },
+    { query: 'up', ahead: 120000, ok: true },
+    { query: 'up', ahead: 120001, reason: 'invalid-operation-deadline' },
+    { query: 'up', ahead: 0, reason: 'invalid-operation-deadline' },
+    { query: 'up', ahead: -1, reason: 'invalid-operation-deadline' },
+    { query: 'up', ahead: NaN, reason: 'invalid-operation-deadline' },
+    { query: 'up', ahead: 120000, operationId: 'a'.repeat(200), ok: true },
+    { query: 'up', ahead: 120000, operationId: 'a'.repeat(201), reason: 'invalid-operation-id' }
+  ];
+  for (const [index, boundary] of boundaries.entries()) {
+    const previousValue = editor.value;
+    await dispatch(listeners[0], { ...baseEvent, data: { ...baseEvent.data,
+      requestId: `boundary-${index}`, operationId: boundary.operationId ?? `boundary-${index}`,
+      query: boundary.query, deadlineAt: fixedNow + boundary.ahead } });
+    const result = harness.postedMessages.at(-1).message.result;
+    assert.strictEqual(result.ok, boundary.ok === true);
+    if (boundary.ok) assert.ok(editor.value === boundary.query, 'MAIN length boundary did not update the bound model');
+    else {
+      assert.strictEqual(result.reason, boundary.reason);
+      assert.ok(editor.value === previousValue, 'Rejected MAIN boundary mutated the editor');
+    }
+  }
+
   const mutatedSource = pageSource.replace(
     "event.data?.channelToken !== CHANNEL_TOKEN",
     'false'
@@ -901,6 +930,99 @@ async function testGrafanaContentBridgeCorrelationAndCleanup() {
     assert.strictEqual(delayed.postedMessages.length, 1, 'A18: retry sent APPLY on the new panel');
     assert.strictEqual(delayed.windowListeners.get('message')?.length || 0, 0);
   }
+}
+
+async function testGrafanaExternalProtocolBounds() {
+  const now = 1_000_000;
+  const config = { grafanaHost: 'grafana.example.test', grafanaPanelUrl: 'https://grafana.example.test/d/synthetic?editPanel=1' };
+  const fixedClock = class extends Date { static now() { return now; } };
+  const maximum = 'm'.repeat(16 * 1024);
+  const queries = [maximum.slice(1), maximum, 'ж'.repeat(16 * 1024), maximum + 'm',
+    'ж'.repeat(16 * 1024 + 1), '🙂'.repeat(8192), '🙂'.repeat(8193), ' \n' + maximum + '\t'];
+  for (const query of queries) {
+    const harness = createHarness('https://bosun.example.test/');
+    harness.context.Date = fixedClock;
+    let confirms = 0, navigations = 0;
+    harness.window.confirm = () => { confirms++; return true; };
+    harness.window.open = () => ({ close() {}, location: { replace() { navigations++; } } });
+    runFiles(harness, ['src/grafana/grafana-handoff.js']);
+    const handoff = harness.context.BosunHelperGrafanaHandoff.createGrafanaHandoff({
+      config, getStorage: () => harness.context.chrome.storage.local, getLastError: () => null
+    });
+    const allowed = query.trim().length <= 16 * 1024;
+    assert.strictEqual(await handoff.openQuery(query, null), allowed);
+    assert.strictEqual(confirms, allowed ? 1 : 0, 'Oversized handoff reached user confirmation');
+    assert.strictEqual(navigations, allowed ? 1 : 0);
+    const keys = Object.keys(harness.storageData).filter(key => key.startsWith('bosunGrafanaPendingQueryV2:'));
+    assert.strictEqual(keys.length, allowed ? 1 : 0);
+    if (allowed) {
+      assert.ok(harness.storageData[keys[0]].query === query.trim(), 'Handoff normalization changed');
+      assert.strictEqual(harness.timeoutCallbacks[0].delay, 121000);
+    }
+    handoff.destroy();
+    assert.ok(keys.every(key => !(key in harness.storageData)), 'Handoff destroy retained pending queries');
+  }
+  const cleanup = createHarness('https://bosun.example.test/');
+  cleanup.context.Date = fixedClock;
+  const prefix = 'bosunGrafanaPendingQueryV2:';
+  for (const [name, age] of [['fresh', 0], ['ttl-edge', 120000], ['expired', 120001],
+    ['future-edge', -5000], ['future-rejected', -5001], ['invalid', NaN]]) {
+    cleanup.storageData[prefix + name] = { createdAt: now - age };
+  }
+  cleanup.storageData.bosunGrafanaPendingQueryV1 = {};
+  cleanup.storageData.unrelated = true;
+  runFiles(cleanup, ['src/grafana/grafana-handoff.js']);
+  cleanup.context.BosunHelperGrafanaHandoff.createGrafanaHandoff({
+    getStorage: () => cleanup.context.chrome.storage.local
+  }).cleanupExpired();
+  assert.deepStrictEqual(Object.keys(cleanup.storageData).sort(),
+    ['unrelated', prefix + 'fresh', prefix + 'ttl-edge', prefix + 'future-edge'].sort(),
+    'Producer cleanup TTL/future/key boundaries changed');
+  const cases = [
+    { query: maximum, age: 0, apply: true },
+    { query: 'ж'.repeat(16 * 1024), age: 0, apply: true },
+    { query: maximum + 'm', age: 0 },
+    { query: '🙂'.repeat(8192), age: 0, apply: true },
+    { query: '🙂'.repeat(8193), age: 0 },
+    { query: ' \n' + maximum + '\t', age: 0, apply: true },
+    { query: 'up', age: 119999, apply: true },
+    { query: 'up', age: 120000, expiryNow: true },
+    { query: 'up', age: 120001 },
+    { query: 'up', age: -5000, apply: true },
+    { query: 'up', age: -5001 },
+    { query: 'up', age: NaN },
+    { query: 'up', age: 0, idLength: 128, apply: true },
+    { query: 'up', age: 0, idLength: 129, invalidId: true },
+    { query: 'up', age: 0, invalidId: true, id: 'invalid/request' }
+  ];
+  for (const [index, boundary] of cases.entries()) {
+    const request = boundary.id || (boundary.idLength ? 'a'.repeat(boundary.idLength) : `external-boundary-${index}`);
+    const harness = createHarness(config.grafanaPanelUrl + '&bosunHelperRequest=' + request);
+    harness.context.Date = fixedClock;
+    harness.context.console = { ...console, warn() {} };
+    harness.context.BosunHelperLocalConfig = config;
+    const key = 'bosunGrafanaPendingQueryV2:' + request;
+    harness.storageData[key] = { query: boundary.query, run: false, createdAt: now - boundary.age };
+    runFiles(harness, ['src/grafana/grafana-content.js']);
+    harness.documentListeners.get('DOMContentLoaded')[0]();
+    await flushMicrotasks();
+    const message = harness.postedMessages.find(item => item.message.type === 'BOSUN_HELPER_APPLY_GRAFANA_QUERY')?.message;
+    assert.strictEqual(Boolean(message), boundary.apply === true, 'ISOLATED length/TTL/future boundary changed');
+    if (message) {
+      assert.ok(message.query === boundary.query.trim(), 'ISOLATED normalization changed');
+      assert.strictEqual(message.run, false);
+      assert.strictEqual(message.deadlineAt, Math.min(now + 20000, now - boundary.age + 120000));
+    } else if (boundary.invalidId) {
+      assert.strictEqual(harness.storageGetCount, 0, 'Invalid request ID reached storage');
+      assert.strictEqual(key in harness.storageData, true, 'Invalid request ID deleted an unowned record');
+    } else if (boundary.expiryNow) {
+      const expiry = harness.timeoutCallbacks.find(timer => timer.delay === 0);
+      assert.ok(expiry, 'Exact TTL must have zero remaining application time');
+      expiry.callback();
+      assert.strictEqual(key in harness.storageData, false);
+    } else assert.strictEqual(key in harness.storageData, false, 'Rejected payload was not cleared');
+  }
+  console.log('Grafana protocol boundaries passed (producer/ISOLATED UTF-16 lengths, TTL/future times, MAIN lengths/deadlines).');
 }
 
 function createActionPageHarness() {
@@ -1378,6 +1500,7 @@ async function testGrafanaHandoffDestroyCancelsDelayedSave() {
   await testFeatureModuleLifecycleCleanup();
   await testNewAlertTrackerDestroyInvalidatesAsyncWork();
   await testGrafanaHandoffDestroyCancelsDelayedSave();
+  await testGrafanaExternalProtocolBounds();
   console.log('Integration test passed');
 })().catch((error) => {
   console.error(error);
