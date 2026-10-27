@@ -117,7 +117,7 @@ async function runBrowserAssertions(client, browserVersion) {
 
   await runSingleAlertAgeLifecycleScenarios({ client, singleAlertAgeSource, contentSource });
 
-  await runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, promqlSource, contentSource });
+  await runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, promqlSource, contentSource });
 
   const { priorityRowActions } = await runPriorityActionScenarios({ client, settingsSource, settingsUiSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource });
   await runMarkerLifecycleScenarios({ client, settingsSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource, priorityRowActions });
@@ -127,6 +127,7 @@ async function runBrowserAssertions(client, browserVersion) {
 
   await runSettingsNotificationScenarios({ client, focusedAuditCase, needAckBaselineSource, newAlertTrackerSource, alertsDataSource, pageUtilsSource, contentSource });
   await require('./browser/alert-notes')({ client, readTestScript });
+  await require('./browser/alert-note-state')({ client, readTestScript, contentSource });
   if (focusedAuditCase === 'A06') return;
 
   await runSettingsRecoveryScenarios({ client, contentSource });
@@ -135,7 +136,7 @@ async function runBrowserAssertions(client, browserVersion) {
   await runCopyAssertions({ client, copySource: readTestScript('src/bosun/copy.js') });
   await runToolbarAssertions({ client, contentSource });
   await runMarkerCacheAssertions({ client, contentSource });
-  await runSnapshotStateAssertions({ client, contentSource, alertsDataSource });
+  await runSnapshotStateAssertions({ client, contentSource, alertsDataSource, needAckSeveritySource });
 
   await runGrafanaEditorHandoffScenarios({ client, handoffSource, grafanaPageSource, legacyFixtures, stateExprFallbackResult, expectedMergeQueries });
   await require('./browser/synthetic-mv3')({ browserVersion, root });

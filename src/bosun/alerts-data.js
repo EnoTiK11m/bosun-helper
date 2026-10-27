@@ -105,6 +105,46 @@
       return isActiveUserNote(action);
     }
 
+    function getEntityNoteEvidence(entity) {
+      const own = (value, key) => value && Object.prototype.hasOwnProperty.call(value, key);
+      const state = (own(entity, 'State') ? entity.State : own(entity, 'state') ? entity.state : null) || {};
+      let history = false, malformed = false, present = false, userComment = false;
+      const known = /^(?:[0-8]|none|ack|acknowledge|acknowledged|close|closed|forget|forceclose|purge|delayedclose|cancelclose|note)$/;
+      function inspect(action, lastAction = false) {
+        if (typeof action === 'string') {
+          const parsed = parseLastActionText(action);
+          if (parsed) {
+            present = true;
+            if (lastAction) userComment ||= isActiveUserNote(parsed);
+          } else if (!/^(?:Ack|Acknowledge|Acknowledged|Close|Forget|ForceClose|Purge|DelayedClose|CancelClose)\b/i.test(action.trim())) {
+            if (!lastAction) malformed = true;
+          }
+          return;
+        }
+        const normalized = normalizeAction(action);
+        if (!normalized || !known.test(normalized.type) ||
+          ['Cancelled', 'cancelled'].some(key => own(action, key) && action[key] != null && typeof action[key] !== 'boolean')) {
+          malformed = true;
+          return;
+        }
+        if (normalized.type !== 'note' || normalized.cancelled) return;
+        present = true;
+        userComment ||= Boolean(normalized.message && normalized.user && !isServiceUser(normalized.user));
+      }
+      for (const source of [state, entity]) for (const key of ['Actions', 'actions']) {
+        if (!own(source, key)) continue;
+        const value = source[key];
+        if (value === null) { history = true; continue; }
+        if (!Array.isArray(value)) { malformed = true; continue; }
+        history = true;
+        for (const action of value) inspect(action);
+      }
+      const lastAction = state.LastAction ?? state.lastAction ?? entity?.LastAction ?? entity?.lastAction;
+      if (lastAction != null) inspect(lastAction, true);
+      const note = present ? 'present' : history && !malformed ? 'absent' : 'unknown';
+      return { note, hasUserComment: userComment, reason: note === 'unknown' ? malformed ? 'malformed-actions' : 'missing-history' : '' };
+    }
+
     function rebuildAlertDataIndex(payload, helpers, section = 'NeedAck') {
       const {
         buildChildMarkerKeyFromData,
@@ -162,24 +202,33 @@
           const childId = child?.State?.Id != null ? String(child.State.Id) : null;
           const childKey = buildChildMarkerKeyFromData(child, group);
 
-          const oldEnough = isOlderThanThreshold(child?.Ago);
-          const allActions = [
-            ...(Array.isArray(child?.State?.Actions) ? child.State.Actions : []),
-            ...(Array.isArray(child?.State?.actions) ? child.State.actions : []),
-            ...(Array.isArray(child?.Actions) ? child.Actions : []),
-            ...(Array.isArray(child?.actions) ? child.actions : [])
-          ];
-          const rawLastAction = child?.State?.LastAction ??
-            child?.State?.lastAction ??
-            child?.LastAction ??
-            child?.lastAction;
-          const lastAction = typeof rawLastAction === 'string'
-            ? parseLastActionText(rawLastAction)
-            : rawLastAction;
-          if (lastAction) allActions.push(lastAction);
-          const hasNote = hasNoteFromActions(allActions);
-          const hasLastActionUserComment = hasUserComment(child);
-          const oldNoNote = oldEnough && !hasNote;
+          let hasNote, hasLastActionUserComment, oldNoNote;
+          if (typeof helpers.getNoteEvidence === 'function') {
+            const evidence = helpers.getNoteEvidence(child, group, section);
+            hasNote = evidence?.note === 'present';
+            hasLastActionUserComment = hasNote && evidence?.hasUserComment === true;
+            oldNoNote = evidence?.note === 'absent' &&
+              (Number(oldNoNoteMinutes) === 0 || isOlderThanThreshold(child?.Ago));
+          } else {
+            const oldEnough = isOlderThanThreshold(child?.Ago);
+            const allActions = [
+              ...(Array.isArray(child?.State?.Actions) ? child.State.Actions : []),
+              ...(Array.isArray(child?.State?.actions) ? child.State.actions : []),
+              ...(Array.isArray(child?.Actions) ? child.Actions : []),
+              ...(Array.isArray(child?.actions) ? child.actions : [])
+            ];
+            const rawLastAction = child?.State?.LastAction ??
+              child?.State?.lastAction ??
+              child?.LastAction ??
+              child?.lastAction;
+            const lastAction = typeof rawLastAction === 'string'
+              ? parseLastActionText(rawLastAction)
+              : rawLastAction;
+            if (lastAction) allActions.push(lastAction);
+            hasNote = hasNoteFromActions(allActions);
+            hasLastActionUserComment = hasUserComment(child);
+            oldNoNote = oldEnough && !hasNote;
+          }
 
           if (childId) {
             registerChildIdentity(childId, nextIndex.ambiguousChildIds, [
@@ -569,6 +618,7 @@
     }
 
     return {
+      getEntityNoteEvidence,
       hasNoteFromActions,
       hasUserNoteFromActions,
       hasUserComment,

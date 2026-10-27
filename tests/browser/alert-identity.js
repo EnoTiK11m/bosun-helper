@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { evaluate } = require('./harness/cdp-client');
 
-module.exports = async function runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, promqlSource, contentSource }) {
+module.exports = async function runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, promqlSource, contentSource }) {
   const ambiguousGrafanaIdentityResult = await evaluate(client, `(() => {
     history.replaceState({}, '', '/');
     document.body.innerHTML = '';
@@ -110,6 +110,7 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
     globalThis.BosunHelperNewAlertTracker = undefined;
     ${singleAlertAgeSource}
     ${alertsDataSource}
+    ${needAckSeveritySource}
     ${contentSource}
     const hooks = globalThis.__BosunHelperBrowserTest;
     const ago = new Date(Date.now() - 17 * 60 * 1000).toISOString();

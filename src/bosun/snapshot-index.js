@@ -2,7 +2,7 @@
   'use strict';
 
   function rebuildAlertDataIndex(payload, options, {
-    snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils,
+    snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils, alertNoteStateApi, requireNoteState,
     buildChildMarkerKeyFromData, buildGroupMarkerKeyFromData, hasStrongChildMarkerIdentityFromData,
     isFeatureEnabled, getSettingsSnapshot, rebuildGrafanaQueryIndex, Map, Set
   }) {
@@ -16,10 +16,16 @@
       groupHasStrongIdentityBySubject, groupCountBySubject
     } = snapshotState;
     snapshotState.priorityRuleIdentityIndex = priorityApi?.buildRuleIdentityIndex?.(payload) || null;
+    const noteSnapshot = alertNoteStateApi?.update(payload, {
+      sourceVersion: snapshotState.alertsPayloadApplyVersion,
+      markerGeneration: snapshotState.alertMarkerIndexGeneration + 1,
+      observedAt: options?.noteObservedAt
+    });
     const helpers = {
       buildChildMarkerKeyFromData,
       buildGroupMarkerKeyFromData,
       hasStrongChildMarkerIdentityFromData,
+      ...(alertNoteStateApi || requireNoteState ? { getNoteEvidence: (child, _group, section) => noteSnapshot?.get(child, section) || { note: 'unknown' } } : {}),
       classifyPriorityChild: (child, group) => priorityApi?.classify?.({
         identity: 'resolved',
         alertName: priorityApi.getRuleAlertName(child),

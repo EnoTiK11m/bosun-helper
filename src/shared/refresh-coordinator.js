@@ -4,6 +4,7 @@
   function createRefreshCoordinator(options) {
     const {
       fetchSnapshot,
+      getSnapshotFetchedAt = () => Date.now(),
       applySnapshot,
       isVisible = () => document.visibilityState !== 'hidden',
       reportDiagnostics = () => {},
@@ -233,7 +234,7 @@
           leaderTabId: tabId,
           term,
           seq: sequence,
-          fetchedAt: Date.now(),
+          fetchedAt: getSnapshotFetchedAt(payload),
           payload
         };
         lastSnapshotGeneration = expectedGeneration;

@@ -1,0 +1,163 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const context = vm.createContext({ Date, Map, Set });
+for (const name of ['alerts-data', 'needack-severity', 'alert-note-state']) {
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/' + name + '.js'), 'utf8'), context);
+}
+const data = context.BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+const severity = context.BosunSilenceHiderNeedAckSeverity.createNeedAckSeverity({
+  normalizeNeedAckChildren: value => value == null ? [] : Array.isArray(value) ? value : [value]
+});
+const child = (id, actions, status = 'warning') => ({ Subject: 'same synthetic subject', Ago: '2026-01-01T00:00:00Z',
+  AlertKey: 'synthetic.note{host=node-' + id + '}', State: { Id: id, CurrentStatus: status,
+    ...(actions === undefined ? {} : { Actions: actions }) } });
+const payload = rows => ({ Groups: { NeedAck: [{ Subject: 'synthetic group', Children: rows }], Acknowledged: [] } });
+const helpers = { buildChildMarkerKeyFromData: row => 'id:' + row.State.Id,
+  buildGroupMarkerKeyFromData: () => 'synthetic group', hasStrongChildMarkerIdentityFromData: () => true,
+  normalizeNeedAckChildren: value => value || [], getNoteEvidence: row => data.getEntityNoteEvidence?.(row) };
+assert.equal(data.rebuildAlertDataIndex(payload([child(1)]), helpers).childOldNoNoteById.get('1'), false,
+  'Missing Actions was treated as confirmed absence of Note');
+
+const evidence = row => JSON.parse(JSON.stringify(data.getEntityNoteEvidence(row)));
+for (const [row, note] of [[child(1), 'unknown'], [child(1, []), 'absent'], [child(1, null), 'absent'],
+  [child(1, [{ Type: 'Note' }]), 'present'], [child(1, [{ Type: 6 }]), 'present'],
+  [child(1, [{ Type: 'Note', Cancelled: true }]), 'absent'], [child(1, [{}]), 'unknown'],
+  [child(1, [{ Type: 'future-action' }]), 'unknown'], [child(1, [{ Type: 'Note', Cancelled: 'true' }]), 'unknown']]) {
+  assert.equal(evidence(row).note, note);
+}
+const ackOnly = child(1); ackOnly.State.LastAction = { Type: 'Ack', Message: 'Note: incidental' };
+assert.equal(evidence(ackOnly).note, 'unknown');
+const lastNote = child(1); lastNote.State.LastAction = 'Note by synthetic at (2026-01-01): checked';
+assert.equal(evidence(lastNote).note, 'present'); assert.equal(evidence(lastNote).hasUserComment, true);
+for (const actions of [[], [{ Type: 'Ack' }], [{ Type: 'Note' }], [{ Type: 6, User: 'synthetic', Message: 'checked' }],
+  [{ Type: 'Note', User: 'system', Message: 'synthetic service note' }], [{ Type: 'Note', Cancelled: true }],
+  ['Note by synthetic at (2026-01-01): checked']]) {
+  const row = child(1, actions), result = evidence(row);
+  assert.equal(result.note === 'present', data.hasNoteFromActions(actions));
+  assert.equal(result.hasUserComment, data.hasUserComment(row));
+}
+
+let reads = 0;
+const owner = context.BosunHelperAlertNoteState.createAlertNoteState({
+  readEvidence(row) { reads++; return data.getEntityNoteEvidence(row); },
+  normalizeChildren: value => value == null ? [] : Array.isArray(value) ? value : [value],
+  getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+  getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => 1234
+});
+assert.equal(reads, 0, 'Factory must be inert');
+const rows = [child(1, []), child(2, [{ Type: 'Note' }]), child(3, [], 'normal')], p = payload(rows);
+const first = owner.update(p, { sourceVersion: 2, markerGeneration: 7 });
+assert.equal(reads, 3); assert.equal(first.complete, true); assert.equal(first.total, 2);
+assert.equal(first.counts.warning, 1); assert.equal(first.counts.normal, 1);
+assert.equal(first.get(rows[1]), first.getById('id:2'));
+assert.equal(owner.getSnapshot(p, 2, 7), first);
+assert.equal(owner.getSnapshot(p, 3, 7), null); assert.equal(owner.getSnapshot(p, 2, 8), null);
+assert.equal(owner.getSnapshot(payload(rows), 2, 7), null);
+assert(Object.isFrozen(first)); assert(Object.isFrozen(first.counts)); assert(Object.isFrozen(first.get(rows[0])));
+assert.equal(first.getById('id:1', '__proto__'), null);
+assert.equal(first.get(rows[0], '__proto__').note, 'unknown');
+assert.equal([...first.records('__proto__')].length, 0);
+const repeated = owner.update(p, { sourceVersion: 2, markerGeneration: 8 });
+assert.equal(first.isCurrent(), false); assert.equal(repeated.getById('id:1'), first.getById('id:1'));
+rows[0].State.Actions.push({ Type: 'Note' });
+const changed = owner.update(p, { sourceVersion: 3, markerGeneration: 9 });
+assert.equal(changed.total, 1); assert.equal(changed.getById('id:1').note, 'present');
+assert.notEqual(changed.getById('id:1'), repeated.getById('id:1'));
+assert.equal(changed.getById('id:3'), repeated.getById('id:3'));
+const duplicate = owner.update(payload([child(1, []), child(1, [{ Type: 'Note' }])]));
+assert.equal(duplicate.getById('id:1').note, 'unknown'); assert.equal(duplicate.complete, false);
+const many = owner.update(payload(Array.from({ length: 48 }, (_, i) => child(i + 1, i % 2 ? [] : [{ Type: 'Note' }])).reverse()));
+assert.equal(many.total, 24); assert.equal([...many.records()].length, 48);
+const unknown = owner.update(payload([child(1)])); assert.equal(unknown.total, 0); assert.equal(unknown.unknownCount, 1);
+owner.clear(); assert.equal(unknown.isCurrent(), false); assert.equal(owner.getSnapshot(null), null);
+assert.equal(owner.update(null).complete, false);
+const bad = child(1, []); Object.defineProperty(bad.State, 'Actions', { get() { throw Error('Synthetic evidence read error'); } });
+const failed = owner.update(payload([bad]));
+assert.equal(failed.getById('id:1').note, 'unknown'); assert.equal(failed.getById('id:1').reason, 'read-error');
+assert.equal(failed.complete, false);
+assert.equal(failed.errors.evidence, 1); assert(Object.isFrozen(failed.errors));
+const needRow = child(1, [{ Type: 'Note' }]), ackRow = child(1, []);
+const sectionView = owner.update({ Groups: { NeedAck: [{ Children: [needRow] }], Acknowledged: [{ Children: [ackRow] }] } });
+assert.equal(sectionView.getById('id:1').note, 'present');
+assert.equal(sectionView.getById('id:1', 'Acknowledged').note, 'absent');
+assert.equal(sectionView.get(ackRow, 'Acknowledged').note, 'absent');
+console.log('Alert Note state tests passed (unknown evidence, shared views/references, generations, mutation, duplicates and 48 alerts).');
+
+async function testSharedConsumers() {
+  for (const name of ['snapshot-state', 'snapshot-index', 'new-alert-tracker']) {
+    vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/' + name + '.js'), 'utf8'), context);
+  }
+  let evidenceReads = 0, writes = 0, last;
+  const state = context.BosunHelperSnapshotState.createSnapshotState({ Map, Set });
+  const notes = context.BosunHelperAlertNoteState.createAlertNoteState({
+    readEvidence(row) { evidenceReads++; return data.getEntityNoteEvidence(row); },
+    normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
+    getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
+    getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => Date.now()
+  });
+  const shared = (value = state.latestAlertsPayload) => notes.getSnapshot(value, state.alertsPayloadApplyVersion, state.alertMarkerIndexGeneration);
+  const tracker = context.BosunHelperNewAlertTracker.createNewAlertTracker({
+    getStorage: () => ({ get(_keys, callback) { callback({}); }, set(_value, callback) { writes++; callback?.(); } }),
+    storageChanges: null, getNoteSnapshot: shared, onChange: value => { last = value; },
+    collectCurrentIdsAndSeverity() { throw Error('Independent identity scan'); },
+    hasNoteFromActions() { throw Error('Independent Note scan'); }
+  });
+  await tracker.start(); assert.equal(last.status, 'unverified');
+  const dependencies = { snapshotState: state, alertsDataApi: data, alertNoteStateApi: notes,
+    priorityApi: null, groupIdentityApi: null, needAckSeverityApi: severity, sharedUtils: null,
+    buildChildMarkerKeyFromData: helpers.buildChildMarkerKeyFromData, buildGroupMarkerKeyFromData: helpers.buildGroupMarkerKeyFromData,
+    hasStrongChildMarkerIdentityFromData: () => true, isFeatureEnabled: () => false, getSettingsSnapshot: () => ({}),
+    rebuildGrafanaQueryIndex() {}, Map, Set };
+  const apply = value => {
+    state.latestAlertsPayload = value; state.alertsPayloadApplyVersion++;
+    context.BosunHelperSnapshotIndex.rebuildAlertDataIndex(value, {}, dependencies);
+  };
+  const rows = Array.from({ length: 48 }, (_, i) => child(i + 1, i % 2 ? [{ Type: 'Note' }] : []));
+  const p = payload(rows); apply(p); tracker.refreshPresentation();
+  assert.equal(last.total, 24); assert.equal(evidenceReads, 48); assert.equal(writes, 0);
+  await tracker.add(rows.map(row => 'id:' + row.State.Id), new Map());
+  await tracker.reconcile(p); assert.equal(evidenceReads, 48); assert.equal(writes, 1);
+  const map = state.childHasNoteById, first = shared();
+  rows[0].State.Actions = [{ Type: 'Note' }]; rows[1].State.Actions = [];
+  apply(p); await tracker.reconcile(p); tracker.refreshPresentation();
+  assert.equal(last.total, 24); assert.equal(state.childHasNoteById, map); assert.equal(map.get('1'), true);
+  assert.equal(map.get('2'), false); assert.equal(first.isCurrent(), false); assert.equal(evidenceReads, 96);
+  const version = state.alertMarkerIndexGeneration;
+  dependencies.alertsDataApi = { rebuildAlertDataIndex() { throw Error('Synthetic index error'); } };
+  assert.throws(() => apply(payload([child(50, [])])), /Synthetic index error/);
+  assert.equal(state.alertMarkerIndexGeneration, version); assert.equal(shared(), null);
+  tracker.refreshPresentation(); assert.equal(last.status, 'unverified');
+  assert.equal(state.childHasNoteById, map); assert.equal(map.get('1'), true);
+  notes.clear(); tracker.destroy(); assert.equal(shared(), null);
+  console.log('Shared Note consumer tests passed (one scan, all SLA records, zero follower writes, map references and partial error).');
+}
+async function testNewerCrossTabDetection() {
+  let clock = 100, view, writes = 0, last;
+  const notes = context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+    normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
+    getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
+    getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => clock });
+  const empty = { Groups: { NeedAck: [] } }; view = notes.update(empty, { sourceVersion: 1, markerGeneration: 1 });
+  const tracker = context.BosunHelperNewAlertTracker.createNewAlertTracker({
+    getStorage: () => ({ get(keys, callback) { callback({ [keys[0]]: { version: 1,
+      alerts: [{ id: 'id:later', severity: 'critical', detectedAt: 200 }] } }); },
+    set(_value, callback) { writes++; callback?.(); } }),
+    getLastError: () => null, storageChanges: null, getNoteSnapshot: () => view,
+    onChange: value => { last = value; }
+  });
+  await tracker.start(); assert.equal(last.status, 'incomplete'); assert.equal(last.unknownNotes, 1);
+  await tracker.reconcile(empty); assert.equal(writes, 0); assert.equal(last.status, 'incomplete');
+  clock = 300; view = notes.update(empty, { sourceVersion: 1, markerGeneration: 2 });
+  assert.equal(view.observedAt, 100, 'Local rebuild invented a new server observation');
+  await tracker.reconcile(empty); assert.equal(writes, 0);
+  clock = 400; view = notes.update(empty, { sourceVersion: 2, markerGeneration: 3, observedAt: 300 });
+  assert.equal(view.observedAt, 300, 'Observation time must come from receipt, not rebuild');
+  await tracker.reconcile(empty); assert.equal(writes, 1); assert.equal(last.status, 'observed');
+  tracker.destroy(); notes.clear();
+  console.log('Shared Note cross-tab chronology passed (later detection survives older local snapshot).');
+}
+testSharedConsumers().then(testNewerCrossTabDetection).catch(error => { console.error(error); process.exitCode = 1; });

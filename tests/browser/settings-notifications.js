@@ -184,6 +184,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
     const stored = {};
     const listeners = new Set();
     let writes = 0;
+    let receiptClock = Date.now();
     const storage = {
       get(keys, callback) { callback(Object.fromEntries(keys.map((key) => [key, stored[key]]))); },
       set(values, callback) {
@@ -213,6 +214,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
       frames.push(frame);
       await loaded;
       const win = frame.contentWindow;
+      win.Date.now = () => receiptClock;
       win.document.body.innerHTML = '<nav class="navbar navbar-default navbar-static-top"></nav>';
       const tab = { role, hidden, snapshot: null, pendingRestore: null, delayRestore: false };
       Object.defineProperty(win.document, 'visibilityState', { get: () => tab.hidden ? 'hidden' : 'visible' });
@@ -247,7 +249,8 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
               const ids = value.Groups.NeedAck.flatMap((group) => group.Children.map((child) => child.State.Id));
               return { currentIds: new Set(ids), idToSeverity: new Map(ids.map((id) => [id, 'warning'])) };
             },
-            needAckStableKey: (child) => child.State.Id
+            needAckStableKey: (child) => child.State.Id,
+            getNeedAckSeverityBucket: () => 'warning'
           };
         }
       };
@@ -258,6 +261,8 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
       win.eval(${JSON.stringify(contentSource)});
       tab.hooks = win.__BosunHelperBrowserTest;
       tab.apply = (value, source = tab.role) => {
+        // Следующий ответ получен позже предыдущего обнаружения, даже при синхронном synthetic сценарии.
+        receiptClock += 1;
         if (source === 'leader') tab.snapshot = value;
         tab.hooks.applyAlertsPayload(value, { source });
       };
@@ -349,7 +354,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
       await settle();
       single.disable();
       await single.enable();
-      const singleTabRestored = ids().includes('T') && single.notice().includes('1');
+      const singleTabRestored = ids().includes('T') && single.notice() === 'Новые алерты: Warn: 2';
       single.apply(payload(['S']));
       await settle();
       const singleTabCleanup = ids().length === 0;

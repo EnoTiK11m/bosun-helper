@@ -13,6 +13,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
       grafanaPanelUrl: 'https://grafana.example.test/d/test?editPanel=1'
     };
     ${alertsDataSource}
+    ${needAckSeveritySource}
     ${contentSource}
     const hooks = globalThis.__BosunHelperBrowserTest;
     const note = { Type: 'Note', User: 'operator', Message: 'synthetic note' };
@@ -88,6 +89,12 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     const multiCollapsedIcons = multiCollapsed.querySelectorAll(
       '.bosun-has-note-icon.bosun-parent-marker'
     ).length;
+    const multiCollapsedWarnings = multiCollapsed.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length;
+    const allNoted = mountGroup('all noted');
+    hooks.applyAlertsPayload({ Groups: { NeedAck: [{ Subject: 'all noted',
+      Children: [child(251, 'first noted', [note]), child(252, 'second noted', [note])] }] } });
+    const allNotedIcons = allNoted.querySelectorAll('.bosun-has-note-icon.bosun-parent-marker').length;
+    const allNotedWarnings = allNoted.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length;
 
     const noNote = mountGroup('no note');
     hooks.applyAlertsPayload({ Groups: { NeedAck: [{
@@ -95,6 +102,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
       Children: [child(301, 'plain child')]
     }] } });
     const noNoteIcons = noNote.querySelectorAll('.bosun-has-note-icon.bosun-parent-marker').length;
+    const noNoteWarnings = noNote.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length;
 
     const ambiguous = mountGroup('ambiguous');
     hooks.applyAlertsPayload({ Groups: { NeedAck: [{
@@ -104,6 +112,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     const ambiguousIcons = ambiguous.querySelectorAll(
       '.bosun-has-note-icon.bosun-parent-marker'
     ).length;
+    const ambiguousWarnings = ambiguous.querySelectorAll('.bosun-old-no-note-icon').length;
 
     const mismatch = mountGroup('mismatch', [{ id: 502, subject: 'child', ago: '1m' }]);
     hooks.applyAlertsPayload({ Groups: { NeedAck: [{
@@ -111,6 +120,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
       Children: [child(501, 'child', [note])]
     }] } });
     const mismatchIcons = mismatch.querySelectorAll('.bosun-has-note-icon').length;
+    const mismatchWarnings = mismatch.querySelectorAll('.bosun-old-no-note-icon').length;
 
     const expanded = mountGroup('expanded', [
       { id: 601, subject: 'noted child', ago: '1m' },
@@ -126,6 +136,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     const expandedGroupIcons = expanded.querySelectorAll(
       ':scope > .panel-heading .bosun-has-note-icon.bosun-parent-marker'
     ).length;
+    const expandedGroupWarnings = expanded.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length;
     const expandedChildren = expanded.querySelectorAll('[ng-repeat="child in group.Children"]');
     const notedChildIcons = expandedChildren[0].querySelectorAll(
       '.bosun-has-note-icon:not(.bosun-parent-marker)'
@@ -133,6 +144,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     const plainChildIcons = expandedChildren[1].querySelectorAll(
       '.bosun-has-note-icon:not(.bosun-parent-marker)'
     ).length;
+    const plainChildWarnings = expandedChildren[1].querySelectorAll('.bosun-old-no-note-icon:not(.bosun-parent-marker)').length;
 
     expandedChildren.forEach((panel) => panel.remove());
     hooks.runDomRefreshPass({ preserveExistingOnNone: true });
@@ -140,12 +152,14 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     const collapsedAfterExpandIcons = expanded.querySelectorAll(
       '.bosun-has-note-icon.bosun-parent-marker'
     ).length;
+    const collapsedAfterExpandWarnings = expanded.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length;
     expandedChildren.forEach((panel) => expanded.appendChild(panel));
     hooks.runDomRefreshPass({ preserveExistingOnNone: true });
     hooks.runDomRefreshPass({ preserveExistingOnNone: true });
     const reexpandedGroupIcons = expanded.querySelectorAll(
       ':scope > .panel-heading .bosun-has-note-icon.bosun-parent-marker'
     ).length;
+    const reexpandedGroupWarnings = expanded.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length;
     const reexpandedNotedChildIcons = expandedChildren[0].querySelectorAll(
       '.bosun-has-note-icon:not(.bosun-parent-marker)'
     ).length;
@@ -165,22 +179,27 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
       collapsedAfterExpandIcons,
       reexpandedGroupIcons,
       reexpandedNotedChildIcons,
-      reexpandedPlainChildIcons
+      reexpandedPlainChildIcons,
+      multiCollapsedWarnings, allNotedIcons, allNotedWarnings, noNoteWarnings, ambiguousWarnings, mismatchWarnings,
+      expandedGroupWarnings, plainChildWarnings, collapsedAfterExpandWarnings, reexpandedGroupWarnings
     };
   })()`);
   assert.deepStrictEqual(collapsedGroupNoteIndicatorResult, {
     singleCollapsedIcons: 1,
-    multiCollapsedIcons: 1,
+    multiCollapsedIcons: 0,
     noNoteIcons: 0,
     ambiguousIcons: 0,
     mismatchIcons: 0,
-    expandedGroupIcons: 1,
+    expandedGroupIcons: 0,
     notedChildIcons: 1,
     plainChildIcons: 0,
-    collapsedAfterExpandIcons: 1,
-    reexpandedGroupIcons: 1,
+    collapsedAfterExpandIcons: 0,
+    reexpandedGroupIcons: 0,
     reexpandedNotedChildIcons: 1,
-    reexpandedPlainChildIcons: 0
+    reexpandedPlainChildIcons: 0,
+    multiCollapsedWarnings: 1, allNotedIcons: 1, allNotedWarnings: 0, noNoteWarnings: 1,
+    ambiguousWarnings: 0, mismatchWarnings: 0, expandedGroupWarnings: 1, plainChildWarnings: 1,
+    collapsedAfterExpandWarnings: 1, reexpandedGroupWarnings: 1
   }, 'Collapsed group Note indicator did not preserve safe child identity semantics');
 
   await client.send('Emulation.setDeviceMetricsOverride', {

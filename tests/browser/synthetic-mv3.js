@@ -29,7 +29,7 @@ function grafanaModel() {
 const BOSUN_HTML = '<!doctype html><script>window.__fixtureForgery=false;' +
   'window.addEventListener("bosun-helper-group-identity-result-v1",e=>{if(e.detail==="synthetic-untrusted")window.__fixtureForgery=true},true);' +
   'window.dispatchEvent(new CustomEvent("bosun-helper-group-identity-result-v1",{detail:"synthetic-untrusted"}));</script>' +
-  '<nav class="navbar"><div class="container-fluid"></div></nav>' +
+  '<nav class="navbar navbar-default navbar-static-top"><div class="container-fluid"></div></nav>' +
   '<section ts-ack-group="schedule.Groups.NeedAck"><div class="panel-group"><div class="panel" id="fixture-group">' +
   '<div class="panel-heading"><h4 class="panel-title"><span ng-bind="group.Subject">synthetic group</span>' +
   '<span class="pull-right ng-binding">1 alert</span></h4></div></div></div></section>' +
@@ -177,7 +177,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const slowStorage = await createPage(`chrome-extension://${slowId}/mv3-host.html`, false);
     const leaseKey = 'bosunAlertsCoordinatorV1:lease:https://' + CONFIG.bosunHosts[0];
     const lease = { version: 1, tabId: 'synthetic-foreign-owner', term: 'synthetic-foreign-term', expiresAt: Date.now() + 60000 };
-    await value(slowStorage.client, `chrome.storage.local.set(${JSON.stringify({ ...seed, [leaseKey]: lease })}).then(()=>true)`);
+    const visualKey = api.SCHEMA.find(item => item.path === 'features.visualNewAlertNotifications').storageKey;
+    await value(slowStorage.client, `chrome.storage.local.set(${JSON.stringify({ ...seed, [visualKey]: true, [leaseKey]: lease })}).then(()=>true)`);
     const slowPayload = { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: [{
       AlertKey: 'synthetic.alert{site=example}', Subject: 'synthetic child', Ago: new Date(Date.now() - 60000).toISOString(),
       State: { Id: 123, AlertKey: 'synthetic.alert{site=example}', CurrentStatus: 'warning', Actions: [] }
@@ -187,10 +188,23 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(() => value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'),
       'fresh slow prime marker before foreign lease expires');
     assert.equal(slow.alertsRequests, 1, 'Native MV3 slow prime must not trigger duplicate fetch');
+    assert.equal(await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1',
+      'Native MV3 banner must use the same fresh prime as the group marker');
     assert.ok(Date.now() - slow.alertsReceivedAt < 2000, 'Marker must follow receipt, not a later poll');
     assert.deepEqual(await value(slowStorage.client, `chrome.storage.local.get(${JSON.stringify(leaseKey)}).then(data=>data[${JSON.stringify(leaseKey)}])`), lease,
       'Prime presentation must not change a foreign lease');
     assert.deepEqual(slow.errors, []);
+    const trackerKey = 'bosunNewAlertsAwaitingNoteV1:https://' + CONFIG.bosunHosts[0];
+    assert.equal(await value(slowStorage.client, `chrome.storage.local.get(${JSON.stringify(trackerKey)}).then(data=>Object.keys(data).length)`), 0,
+      'Read-only prime presentation must not publish tracker state');
+    const unknownPayload = JSON.parse(JSON.stringify(slowPayload)); delete unknownPayload.Groups.NeedAck[0].Children[0].State.Actions;
+    const unknown = await createPage(`https://${CONFIG.bosunHosts[0]}/?unknown-note=1`, true, { payload: unknownPayload });
+    await isolated(unknown, slowId);
+    await waitFor(() => value(unknown.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("данные неполные")'),
+      'Native unknown Note must not display all processed');
+    assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon, .bosun-has-note-icon"))'), false);
+    assert.deepEqual(unknown.errors, []);
+    await closePage(unknown);
     await closePage(slow); await closePage(slowStorage);
     await browser.send('Extensions.uninstall', { id: slowId }); installed.delete(slowId);
     const missing = buildSyntheticExtension(root); fixtures.push(missing);

@@ -216,7 +216,8 @@ async function runPrimeMarkerStartupAssertions(client) {
       }
       if (['two-timeout-fetch', 'slow-fresh-fetch', 'slow-no-note-fetch'].includes(scenario)) await advance(15832);
       results[scenario] = { beforeSettings, early, earlyEffects, earlyRequests, leaseUnchanged, stalePrimeDiscarded,
-        afterRefresh: state(), requests: requests.slice(), effects: { ...effects }, firstMarkerAt };
+        afterRefresh: state(), requests: requests.slice(), effects: { ...effects }, firstMarkerAt,
+        afterObservedAt: hooks.alertNoteSnapshotForTest()?.observedAt ?? null };
       old.stop(); win.dispatchEvent(new win.PageTransitionEvent('pagehide', { persisted: false })); frame.remove();
     }
     return results;
@@ -254,6 +255,7 @@ async function runPrimeMarkerStartupAssertions(client) {
   assert.deepStrictEqual(results['two-timeout-fetch'].earlyRequests, [810, 5660, 10860]);
   assert.deepStrictEqual(results['two-timeout-fetch'].requests, [810, 5660, 10860], 'Coordinator must reuse the fresh third attempt');
   assert.strictEqual(results['two-timeout-fetch'].firstMarkerAt, 11672);
+  assert.strictEqual(results['two-timeout-fetch'].afterObservedAt, 11672, 'Consuming a prime must not invent another server observation');
   assert.strictEqual(results['slow-fresh-fetch'].firstMarkerAt, 4910);
   assert.strictEqual(results['slow-no-note-fetch'].firstMarkerAt, 4910);
   assert.strictEqual(results['slow-no-note-fetch'].early.noNote, 3);

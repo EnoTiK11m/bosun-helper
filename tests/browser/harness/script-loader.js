@@ -50,6 +50,7 @@ function instrumentContentSource(source) {
     applySettingsSnapshot,
     rebuildAlertDataIndex,
     snapshotStateForTest: () => snapshotState,
+    alertNoteSnapshotForTest: (...args) => typeof getAlertNoteSnapshot === 'function' ? getAlertNoteSnapshot(...args) : null,
     resolveChildState,
     resolveGroupState,
     resolveChildIndexedState,
@@ -159,7 +160,7 @@ function createScriptLoader(root) {
   return {
     readTestScript,
     instrumentContentSource(source) {
-      return readTestScript('src/settings/settings-compat.js') + '\n' + `${readTestScript('src/bosun/snapshot-index.js')}\n${readTestScript('src/bosun/snapshot-state.js')}\n${readTestScript('src/bosun/alert-marker-cache.js')}\n${readTestScript('src/bosun/dom-observers.js')}\n${readTestScript('src/bosun/acknowledged-compact.js')}\n${readTestScript('src/bosun/priority-ui.js')}\n${readTestScript('src/bosun/toolbar-status.js')}\n${readTestScript('src/bosun/toolbar.js')}\n${readTestScript('src/bosun/copy.js')}\n${readTestScript('src/bosun/last-action.js')}\n${instrumentContentSource(source)}`;
+      return readTestScript('src/bosun/alert-note-state.js') + '\n' + readTestScript('src/settings/settings-compat.js') + '\n' + `${readTestScript('src/bosun/snapshot-index.js')}\n${readTestScript('src/bosun/snapshot-state.js')}\n${readTestScript('src/bosun/alert-marker-cache.js')}\n${readTestScript('src/bosun/dom-observers.js')}\n${readTestScript('src/bosun/acknowledged-compact.js')}\n${readTestScript('src/bosun/priority-ui.js')}\n${readTestScript('src/bosun/toolbar-status.js')}\n${readTestScript('src/bosun/toolbar.js')}\n${readTestScript('src/bosun/copy.js')}\n${readTestScript('src/bosun/last-action.js')}\n${instrumentContentSource(source)}`;
     }
   };
 }

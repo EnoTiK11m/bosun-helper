@@ -1,0 +1,121 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { evaluate } = require('./harness/cdp-client');
+
+module.exports = async function runSharedNoteState({ client, readTestScript, contentSource }) {
+  const sources = ['src/settings/settings.js', 'src/bosun/alerts-data.js', 'src/bosun/needack-severity.js',
+    'src/bosun/new-alert-tracker.js'].map(readTestScript);
+  const result = await evaluate(client, `(${async function (sources, content) {
+    const frame = document.createElement('iframe'); frame.src = '/';
+    await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); });
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    try {
+      let reads = 0, legacyReads = 0, writes = 0, requests = 0;
+      const timers = new Map(); let nextTimer = 0;
+      win.setTimeout = (fn, delay) => { timers.set(++nextTimer, { fn, delay }); return nextTimer; };
+      win.clearTimeout = id => timers.delete(id);
+      win.fetch = () => { requests++; throw Error('Shared Note state must not fetch independently'); };
+      win.chrome = { runtime: { lastError: null }, storage: { local: {
+        get(_keys, callback) { callback({}); }, set(_value, callback) { writes++; callback?.(); }
+      }, onChanged: { addListener() {}, removeListener() {} } } };
+      for (const source of sources) win.eval(source);
+      const original = win.BosunSilenceHiderAlertsData.createAlertsData;
+      win.BosunSilenceHiderAlertsData = { createAlertsData(options) {
+        const api = original(options);
+        return { ...api, getEntityNoteEvidence(row) { reads++; return api.getEntityNoteEvidence(row); },
+          hasNoteFromActions() { legacyReads++; throw Error('Independent tracker Note scan'); } };
+      } };
+      win.BosunHelperLocalConfig = { bosunHosts: ['not-current.invalid'] };
+      doc.body.innerHTML = '<nav class="navbar navbar-default navbar-static-top"></nav><section ts-ack-group="schedule.Groups.NeedAck">' +
+        '<div class="panel-group"><div class="panel" ng-repeat="group in groups"><div class="panel-heading">' +
+        '<h4 class="panel-title"><span ng-bind="group.Subject">synthetic group</span></h4></div><div class="panel-body"></div>' +
+        '</div></div></section>';
+      const rows = Array.from({ length: 48 }, (_, i) => ({ Subject: 'same synthetic child',
+        AlertKey: 'synthetic.note{host=node-' + i + '}',
+        State: { Id: i + 1, CurrentStatus: 'warning',
+          ...(i % 3 === 2 ? {} : { Actions: i % 3 === 1 ? [{ Type: 'Note' }] : [] }) } }));
+      const body = doc.querySelector('.panel-body');
+      for (const row of rows) {
+        const panel = doc.createElement('div'); panel.className = 'panel'; panel.setAttribute('ng-repeat', 'child in group.Children');
+        panel.innerHTML = '<div class="panel-heading" ng-click="toggle()"><h4 class="panel-title">' +
+          '<span ng-show="state.Id">#' + row.State.Id + '</span><span ng-bind="child.Subject || child.AlertKey">same synthetic child</span></h4></div>';
+        body.appendChild(panel);
+      }
+      win.eval(content);
+      const hooks = win.__BosunHelperBrowserTest;
+      for (const name of ['priorityAlerts', 'grafanaIntegration', 'singleAlertAge', 'copyButtons', 'lastActionEnhancements', 'soundNotifications']) hooks.setFeature(name, false);
+      hooks.setFeature('visualNewAlertNotifications', false); hooks.setFeature('visualNewAlertNotifications', true);
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+      const payload = { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: rows }], Acknowledged: [] } };
+      const facts = () => ({ notice: doc.querySelector('#bosun-new-alerts-notice')?.textContent,
+        warning: doc.querySelectorAll('.bosun-old-no-note-icon:not(.bosun-parent-marker)').length,
+        note: doc.querySelectorAll('.bosun-has-note-icon:not(.bosun-parent-marker)').length });
+      hooks.applyAlertsPayload(payload, { source: 'follower' });
+      const first = hooks.alertNoteSnapshotForTest(), firstFacts = facts(), firstReads = reads;
+      const maps = hooks.markerCacheMaps();
+      rows[0].State.Actions = [{ Type: 'Note' }]; rows[1].State.Actions = []; rows.reverse();
+      hooks.applyAlertsPayload(payload, { source: 'follower' });
+      const second = hooks.alertNoteSnapshotForTest(), secondFacts = facts();
+      const references = Object.entries(maps).every(([key, map]) => hooks.markerCacheMaps()[key] === map);
+      const stableRecord = first.getById('id:3') === second.getById('id:3');
+      hooks.applyAlertsPayload({ Groups: {} }, { source: 'follower' });
+      const partial = facts(), partialView = hooks.alertNoteSnapshotForTest();
+      win.history.pushState({}, '', '/action?type=note'); hooks.handleRouteChange();
+      return { firstFacts, secondFacts, partial, firstReads, reads, legacyReads, writes, requests,
+        references, stableRecord, stale: !first.isCurrent(), partialComplete: partialView.complete,
+        cleared: hooks.alertNoteSnapshotForTest() === null };
+    } finally { frame.remove(); }
+  }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(contentSource)})`);
+  assert.equal(result.firstReads, 48); assert.equal(result.reads, 96); assert.equal(result.legacyReads, 0);
+  assert.equal(result.writes, 0); assert.equal(result.requests, 0);
+  for (const facts of [result.firstFacts, result.secondFacts]) {
+    assert.equal(facts.warning, 16); assert.equal(facts.note, 16);
+    assert.ok(facts.notice.includes('Warn: 16')); assert.ok(facts.notice.includes('данные неполные'));
+  }
+  assert.ok(result.partial.notice.includes('данные неполные'));
+  assert.equal(result.partial.warning, 0); assert.equal(result.partial.note, 0);
+  for (const key of ['references', 'stableRecord', 'stale', 'cleared']) assert.equal(result[key], true, key);
+  assert.equal(result.partialComplete, false);
+  const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js'].map(readTestScript);
+  const setupGc = function () {
+      const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+      const severity = BosunSilenceHiderNeedAckSeverity.createNeedAckSeverity({ normalizeNeedAckChildren: value => value || [] });
+      const owner = BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+        normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
+        getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
+        getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly });
+      const refs = [], heldViews = []; let pinned;
+      class SyntheticNoteGeneration {
+        constructor() { this.Groups = { NeedAck: [{ Subject: 'synthetic GC group', Children: [{
+          State: { Id: 1, Actions: [] }, AlertKey: 'synthetic.gc{host=node}'
+        }] }], Acknowledged: [] }; }
+      }
+      for (let i = 0; i < 5; i++) {
+        const payload = new SyntheticNoteGeneration();
+        refs.push({ payload: new WeakRef(payload), child: new WeakRef(payload.Groups.NeedAck[0].Children[0]) });
+        heldViews.push(owner.update(payload, { sourceVersion: i, markerGeneration: i }));
+        if (i === 1) pinned = payload;
+      }
+      globalThis.__noteGc = { owner, refs, heldViews, pinned };
+  };
+  await evaluate(client, `(${async function (sources, setup) {
+    const frame = document.createElement('iframe'); frame.src = '/';
+    await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); }); frame.onload = null;
+    const win = frame.contentWindow;
+    for (const source of sources) win.eval(source);
+    win.eval('(' + setup + ')()');
+    globalThis.__noteGcFrame = frame;
+  }.toString()})(${JSON.stringify(gcSources)}, ${JSON.stringify(setupGc.toString())})`);
+  try {
+    await client.send('HeapProfiler.enable');
+    const collect = async () => { await client.send('HeapProfiler.collectGarbage'); await client.send('HeapProfiler.collectGarbage'); };
+    const alive = () => evaluate(client, '__noteGcFrame.contentWindow.__noteGc.refs.map(row => ({ payload: Boolean(row.payload.deref()), child: Boolean(row.child.deref()) }))');
+    await collect();
+    assert.deepEqual(await alive(), [false, true, false, false, true].map(value => ({ payload: value, child: value })), 'Only pinned/current raw generations may remain');
+    await evaluate(client, '__noteGcFrame.contentWindow.__noteGc.pinned = null; void 0'); await collect();
+    assert.deepEqual(await alive(), [false, false, false, false, true].map(value => ({ payload: value, child: value })));
+    await evaluate(client, '__noteGcFrame.contentWindow.__noteGc.owner.clear()'); await collect();
+    assert.deepEqual(await alive(), Array(5).fill({ payload: false, child: false }), 'Old views must not retain raw payloads after cleanup');
+  } finally { await evaluate(client, '__noteGcFrame.remove(); delete globalThis.__noteGcFrame'); }
+  console.log('Shared Note state Chromium passed (48 rows/unknown, same view, one scan, follower read-only, mutation/reorder and cleanup).');
+};

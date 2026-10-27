@@ -224,6 +224,7 @@
   let toolbarStatusTimer = null;
   let newAlertNoticeCounts = { warning: 0, critical: 0, unknown: 0 };
   let newAlertNoticeStatus = 'loading';
+  const alertPayloadReceiptTimes = new WeakMap();
   let newAlertTrackerMutationAllowed = true;
   const groupIdentityApi = globalThis.BosunHelperGroupIdentity || null;
   let visualTrackerLifecycleGeneration = 0;
@@ -280,7 +281,22 @@
       return [raw];
     }
   }) || null;
+  const alertNoteStateApi = globalThis.BosunHelperAlertNoteState?.createAlertNoteState?.({
+    readEvidence: entity => alertsDataApi?.getEntityNoteEvidence?.(entity) || { note: 'unknown', hasUserComment: false },
+    normalizeChildren: raw => sharedUtils?.normalizeNeedAckChildren?.(raw) ?? (raw == null ? [] : Array.isArray(raw) ? raw : [raw]),
+    getChildStableKey: (child, group) => needAckSeverityApi?.needAckStableKey?.(child, group) || null,
+    getGroupStableKey: group => needAckSeverityApi?.needAckGroupStableKey?.(group) || null,
+    getSeverity: (child, group) => needAckSeverityApi?.getNeedAckSeverityBucket?.(child, group) || 'unknown',
+    getGroupSeverity: group => needAckSeverityApi?.getNeedAckSeverityFromGroupOnly?.(group) || 'unknown',
+    now: () => Date.now(),
+    reportDiagnostics: (event, details) => reportDiagnostics(event, details)
+  }) || null;
+  function getAlertNoteSnapshot(payload = snapshotState.latestAlertsPayload) {
+    return alertNoteStateApi?.getSnapshot(payload, snapshotState.alertsPayloadApplyVersion,
+      snapshotState.alertMarkerIndexGeneration) || null;
+  }
   const newAlertTrackerApi = globalThis.BosunHelperNewAlertTracker?.createNewAlertTracker?.({
+    getNoteSnapshot: payload => getAlertNoteSnapshot(payload),
     storageKey: `${NEW_ALERT_TRACKER_STORAGE_KEY}:${window.location.origin}`,
     getStorage: () => getChromeLocalStorage(),
     getLastError: () => getChromeStorageLastError(),
@@ -322,6 +338,7 @@
   }) || null;
   const refreshCoordinatorApi = globalThis.BosunHelperRefreshCoordinator?.createRefreshCoordinator?.({
     fetchSnapshot: (options) => consumeAlertsPayload(options),
+    getSnapshotFetchedAt: payload => alertPayloadReceiptTimes.get(payload) ?? Date.now(),
     applySnapshot: (payload, metadata) => applyAlertsPayload(payload, metadata),
     isVisible: () => document.visibilityState !== 'hidden',
     shouldRun: () => isDashboardEnhancementsPage(),
@@ -340,7 +357,7 @@
 
   if (
     isConfiguredBosunHost() &&
-    (!soundApi || !needAckBaselineApi || !needAckSeverityApi || !alertsDataApi || !newAlertTrackerApi)
+    (!soundApi || !needAckBaselineApi || !needAckSeverityApi || !alertsDataApi || !alertNoteStateApi || !newAlertTrackerApi)
   ) {
     console.warn(
       '[Bosun plugin] One or more extension modules failed to load; sound, NeedAck baseline, severity, or alerts index may be disabled.',
@@ -349,6 +366,7 @@
         needAckBaselineApi: Boolean(needAckBaselineApi),
         needAckSeverityApi: Boolean(needAckSeverityApi),
         alertsDataApi: Boolean(alertsDataApi),
+        alertNoteStateApi: Boolean(alertNoteStateApi),
         newAlertTrackerApi: Boolean(newAlertTrackerApi)
       }
     );
@@ -581,7 +599,11 @@
 
   const alertMarkerCacheApi = globalThis.BosunHelperAlertMarkerCache.createAlertMarkerCache({
     window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, reportDiagnostics,
-    onRestored: () => { snapshotState.alertDataIndexReady = true; }
+    onRestored: () => {
+      snapshotState.alertDataIndexReady = true;
+      alertNoteStateApi?.clear();
+      newAlertTrackerApi?.refreshPresentation?.();
+    }
   });
 
   const priorityUiApi = globalThis.BosunHelperPriorityUi.createPriorityUi({
@@ -930,6 +952,7 @@
 
   function clearAlertDerivedState() {
     invalidatePrimePresentation();
+    alertNoteStateApi?.clear();
     snapshotState.alertsPayloadApplyVersion += 1;
     ruleGraphLifecycleGeneration += 1;
     ruleGraphResolver?.stop?.();
@@ -2138,7 +2161,8 @@
 
   function rebuildAlertDataIndex(payload, options = {}) {
     return snapshotIndexApi.rebuildAlertDataIndex(payload, options, {
-      snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils,
+      snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils, alertNoteStateApi,
+      requireNoteState: true,
       buildChildMarkerKeyFromData, buildGroupMarkerKeyFromData, hasStrongChildMarkerIdentityFromData,
       isFeatureEnabled, getSettingsSnapshot: () => settingsSnapshot, rebuildGrafanaQueryIndex, Map, Set
     });
@@ -2534,6 +2558,7 @@
 
   async function fetchAlertsPayload(options = {}, diagnosticSource = 'regular') {
     const received = payload => {
+      if (payload && typeof payload === 'object') alertPayloadReceiptTimes.set(payload, Date.now());
       singleAlertAgeApi?.diagnostics?.received?.(payload, diagnosticSource);
       return payload;
     };
@@ -2596,8 +2621,9 @@
     snapshotState.latestAlertsPayload = payload;
     snapshotState.latestAlertsTrackerOwner = false;
     snapshotState.alertsPayloadApplyVersion += 1;
-    rebuildAlertDataIndex(payload, { skipGrafanaQueryIndex: true });
+    rebuildAlertDataIndex(payload, { skipGrafanaQueryIndex: true, noteObservedAt: entry.receivedAt });
     applyNeedsAckMarkersFromData();
+    if (isFeatureEnabled('visualNewAlertNotifications')) newAlertTrackerApi?.refreshPresentation?.();
   }
 
   function primeAlertsPayload() {
@@ -2613,7 +2639,7 @@
     primedAlertsPayload = entry;
     pendingPrimePresentation = entry;
     entry.promise.then((payload) => {
-      entry.receivedAt = Date.now();
+      entry.receivedAt = alertPayloadReceiptTimes.get(payload) ?? Date.now();
       entry.payload = payload;
       if (isDashboardEnhancementsPage() && snapshotState.alertsPayloadApplyVersion === entry.applyVersion &&
         entry.lifecycle === markerPresentationLifecycle && !entry.controller?.signal.aborted) {
@@ -2662,7 +2688,8 @@
       fetchedAt: metadata?.fetchedAt || Date.now()
     });
     refreshRuleGraphDefinitions(payload);
-    rebuildAlertDataIndex(payload);
+    rebuildAlertDataIndex(payload, { noteObservedAt: alertPayloadReceiptTimes.get(payload) ??
+      (Number.isFinite(metadata.fetchedAt) ? metadata.fetchedAt : Date.now()) });
     persistAlertMarkerCacheToSession();
     const trackerOwner = metadata?.source !== 'follower';
     const previousTrackerPermission = newAlertTrackerMutationAllowed;
@@ -2676,6 +2703,7 @@
       newAlertTrackerApi?.reconcile?.(payload, () => canReconcileAlertTracker(payload));
     }
     applyNeedsAckMarkersFromData();
+    if (isFeatureEnabled('visualNewAlertNotifications')) newAlertTrackerApi?.refreshPresentation?.();
     if (isFeatureEnabled('noCommentFilter')) applyUserCommentFilter();
     ensureCopyButtons();
     ensureGrafanaQueryButtons();

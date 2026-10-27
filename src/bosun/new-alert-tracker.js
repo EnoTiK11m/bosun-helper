@@ -15,6 +15,7 @@
       getChildStableKey = () => null,
       getGroupStableKey = () => null,
       hasNoteFromActions = () => false,
+      getNoteSnapshot = null,
       onChange = () => {},
       reportDiagnostics = () => {}
     } = options;
@@ -49,12 +50,24 @@
     }
 
     function notify() {
+      const snapshot = getNoteSnapshot?.();
+      if (snapshot?.isCurrent()) {
+        let unknownNotes = snapshot.unknownCount;
+        // Более позднее межвкладочное обнаружение не опровергается старым локальным снимком.
+        for (const [identity, value] of tracked) {
+          if (value.detectedAt >= snapshot.observedAt &&
+            (!snapshot.has(identity) || snapshot.getById(identity)?.note === 'present')) unknownNotes++;
+        }
+        onChange({ counts: snapshot.counts, total: snapshot.total, unknownNotes,
+          status: snapshot.complete && !unknownNotes ? 'observed' : 'incomplete' });
+        return;
+      }
       const counts = { warning: 0, critical: 0, unknown: 0 };
       for (const value of tracked.values()) {
         const severity = normalizeSeverity(value.severity);
         counts[severity] = (counts[severity] || 0) + 1;
       }
-      onChange({ counts, total: tracked.size, status: snapshotStatus });
+      onChange({ counts, total: tracked.size, status: getNoteSnapshot && snapshotStatus === 'observed' ? 'unverified' : snapshotStatus });
     }
 
     function applyStoredValue(value) {
@@ -218,11 +231,13 @@
       await (readyPromise || Promise.resolve());
       if (!started || generation !== lifecycleGeneration) return;
       let changed = false;
+      const shared = getNoteSnapshot?.();
       for (const rawId of Array.isArray(newIds) ? newIds : []) {
         const id = typeof rawId === 'string' ? rawId.trim() : '';
         if (!id || tracked.has(id) || tracked.size >= MAX_TRACKED_ALERTS) continue;
+        if (shared && (!shared.has(id) || shared.getById(id)?.note === 'present')) continue;
         tracked.set(id, {
-          severity: normalizeSeverity(idToSeverity?.get?.(id)),
+          severity: normalizeSeverity(shared?.getById(id)?.severity ?? idToSeverity?.get?.(id)),
           detectedAt: Date.now()
         });
         changed = true;
@@ -238,8 +253,9 @@
       if (!started || generation !== lifecycleGeneration || revision !== reconcileRevision) return;
       // Восстановление может завершиться после потери владения или смены снимка, разрешившего этот вызов.
       if (!canReconcile()) return;
+      const shared = getNoteSnapshot?.(payload);
       // Отсутствующий NeedAck может быть omitempty или неполным ответом: это не доказательство пустого списка.
-      if (!hasReconcileStructure(payload)) {
+      if ((getNoteSnapshot && !shared) || (!shared && !hasReconcileStructure(payload))) {
         reportDiagnostics('new-alert-tracker-incomplete-snapshot');
         if (snapshotStatus !== 'incomplete') {
           snapshotStatus = 'incomplete';
@@ -247,18 +263,23 @@
         }
         return;
       }
-      const { currentIds, idToSeverity } = collectCurrentIdsAndSeverity(payload);
-      const notedIds = collectIdsWithNote(payload);
-      let changed = snapshotStatus !== 'observed';
-      snapshotStatus = 'observed';
+      const legacy = shared ? null : collectCurrentIdsAndSeverity(payload);
+      const notedIds = shared ? null : collectIdsWithNote(payload);
+      const status = shared && !shared.complete ? 'incomplete' : 'observed';
+      let changed = snapshotStatus !== status;
+      snapshotStatus = status;
 
       for (const [id, value] of tracked) {
-        if (!currentIds.has(id) || notedIds.has(id)) {
+        const record = shared?.getById(id);
+        const newerDetection = shared && value.detectedAt >= shared.observedAt;
+        if (shared ? !newerDetection && (record?.note === 'present' || (!shared.has(id) && shared.complete))
+          : !legacy.currentIds.has(id) || notedIds.has(id)) {
           tracked.delete(id);
           changed = true;
           continue;
         }
-        const severity = normalizeSeverity(idToSeverity.get(id));
+        if (shared && (!record || record.note === 'unknown')) continue;
+        const severity = normalizeSeverity(shared ? record?.severity : legacy.idToSeverity.get(id));
         if (severity !== value.severity) {
           value.severity = severity;
           changed = true;
@@ -300,7 +321,7 @@
       queuedSerialized = '';
     }
 
-    return { start, destroy, add, reconcile };
+    return { start, destroy, add, reconcile, refreshPresentation: () => { if (started) notify(); } };
   }
 
   globalThis.BosunHelperNewAlertTracker = { createNewAlertTracker };

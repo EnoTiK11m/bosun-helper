@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { evaluate } = require('./harness/cdp-client');
 
-module.exports = async function runSnapshotStateAssertions({ client, contentSource, alertsDataSource }) {
+module.exports = async function runSnapshotStateAssertions({ client, contentSource, alertsDataSource, needAckSeveritySource }) {
   const result = await evaluate(client, `(async () => {
     const key = 'bosunAlertMarkerCacheV1', previous = sessionStorage.getItem(key);
     sessionStorage.removeItem(key);
@@ -17,6 +17,7 @@ module.exports = async function runSnapshotStateAssertions({ client, contentSour
       win.BosunHelperLocalConfig = { bosunHosts: [win.location.host] };
       win.BosunHelperSettings = { createSettingsStore: () => ({ start: () => new Promise(() => {}), subscribe() {} }) };
       win.eval(${JSON.stringify(alertsDataSource)});
+      win.eval(${JSON.stringify(needAckSeveritySource)});
       win.eval(${JSON.stringify(contentSource)});
       const hooks = win.__BosunHelperBrowserTest, owner = hooks.snapshotStateForTest();
       const references = Object.fromEntries(Object.entries(owner).filter(([, value]) => value instanceof win.Map || value instanceof win.Set));
