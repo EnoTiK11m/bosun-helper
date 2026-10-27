@@ -77,7 +77,11 @@ try {
   assert.equal(scanText('{"resources":["config.js"]}', new Set(), 'manifest').length, 0);
   assert.ok(scanText('https://public-service.com', new Set(), 'config').length);
   assert.ok(!safe(privateUrl + ' ' + credential).includes(credential));
-  for (const name of ['config.local.js', '.env', 'docs/PROJECT.md', '.worklogs/topic.md', 'backup-docs.zip']) assert.ok(forbidden(name));
+  for (const name of ['config.local.js', '.env', 'docs/PROJECT.md', '.worklogs/topic.md', 'backup-docs.zip',
+    'bosun-capture/page.html', 'bosun-capture/screenshot.png', 'BOSUN-CAPTURE/nested/resource.js']) assert.ok(forbidden(name));
+  const captureRoot = workspace();
+  stage(captureRoot, 'bosun-capture/screenshot.png', 'synthetic-image-without-credentials');
+  assert.equal(scanIndex(captureRoot).size, 1, 'Private capture must block even without detectable secrets');
 
   const emptyHosts = new Set();
   const assignment = (key, value) => JSON.stringify({ [key]: value });

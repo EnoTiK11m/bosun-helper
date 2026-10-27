@@ -144,6 +144,7 @@ function instrumentContentSource(source) {
     },
     setNewAlertNoticeCounts(counts) {
       newAlertNoticeCounts = counts;
+      newAlertNoticeStatus = 'observed';
       ensureNewAlertNotice();
     }
   };

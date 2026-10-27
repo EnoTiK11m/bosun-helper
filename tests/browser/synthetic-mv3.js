@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { CdpClient } = require('./harness/cdp-client');
 const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extension');
+const { safetyTrace, checkTrace } = require('../alert-notes-test');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function bosunModel() {
@@ -127,6 +128,12 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal(await value(a.client, 'window.__fixtureForgery'), false, 'Early MAIN guard must precede page handlers');
     const identity = await value(a.client, 'BosunHelperGroupIdentity.read(document.getElementById("fixture-group"))', contextA);
     assert.deepEqual(identity, { section: 'NeedAck', children: [{ id: '123', key: 'synthetic.alert{site=example}' }] });
+    const noteSafety = await value(a.client, `(${safetyTrace.toString()})(
+      BosunHelperNewAlertTracker.createNewAlertTracker,
+      BosunSilenceHiderNeedAckSeverity.createNeedAckSeverity({
+        normalizeNeedAckChildren: value => value == null ? [] : Array.isArray(value) ? value : [value]
+      }), BosunHelperToolbar.createToolbar)`, contextA);
+    checkTrace(noteSafety);
     const docA = await value(a.client, '__bosunMv3Probe.id', contextA);
     async function signal() {
       const nonce = crypto.randomUUID();

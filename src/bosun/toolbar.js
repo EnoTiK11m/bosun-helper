@@ -59,14 +59,20 @@
     const warning = Math.max(0, Number(state.newAlertNoticeCounts.warning) || 0);
     const critical = Math.max(0, Number(state.newAlertNoticeCounts.critical) || 0);
     const unknown = Math.max(0, Number(state.newAlertNoticeCounts.unknown) || 0);
-    const total = warning + critical + unknown;
+    const normal = Math.max(0, Number(state.newAlertNoticeCounts.normal) || 0);
+    const total = warning + critical + unknown + normal;
     const visibleCounts = [];
     if (warning > 0) visibleCounts.push(`Warn: ${warning}`);
     if (critical > 0) visibleCounts.push(`Crit: ${critical}`);
     if (unknown > 0) visibleCounts.push(`Unk: ${unknown}`);
-    const nextText = total ? `Новые алерты: ${visibleCounts.join(', ')}` : '';
+    if (normal > 0) visibleCounts.push(`OK: ${normal}`);
+    const incomplete = state.newAlertNoticeStatus === 'incomplete';
+    const unverified = ['loading', 'unverified'].includes(state.newAlertNoticeStatus);
+    const suffix = incomplete ? ' — данные неполные' : unverified ? ' — состояние не проверено' : '';
+    const nextText = total ? `Новые алерты: ${visibleCounts.join(', ')}${suffix}`
+      : suffix ? `Алерты без Note${suffix}` : '';
     if (notice.textContent !== nextText) notice.textContent = nextText;
-    notice.hidden = total === 0;
+    notice.hidden = !nextText;
     const severityClass = critical > 0
       ? 'is-critical'
       : (warning > 0 ? 'is-warning' : (unknown > 0 ? 'is-unknown' : ''));

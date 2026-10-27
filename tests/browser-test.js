@@ -126,6 +126,7 @@ async function runBrowserAssertions(client, browserVersion) {
   const { legacyFixtures, stateExprFallbackResult, expectedMergeQueries } = await runPromqlResolutionScenarios({ client, promqlSource, ruleGraphSource, contentSource });
 
   await runSettingsNotificationScenarios({ client, focusedAuditCase, needAckBaselineSource, newAlertTrackerSource, alertsDataSource, pageUtilsSource, contentSource });
+  await require('./browser/alert-notes')({ client, readTestScript });
   if (focusedAuditCase === 'A06') return;
 
   await runSettingsRecoveryScenarios({ client, contentSource });

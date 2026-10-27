@@ -18,7 +18,8 @@
       if (s === 'critical') return 'critical';
       if (s === 'warning') return 'warning';
       if (s === 'unknown') return 'unknown';
-      if (s === 'normal' || s === 'none' || !s) return 'unknown';
+      if (s === 'normal' || s === 'ok') return 'normal';
+      if (s === 'none' || !s) return 'unknown';
       if (s.includes('crit')) return 'critical';
       if (s.includes('warn')) return 'warning';
       return 'unknown';

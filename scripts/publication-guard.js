@@ -30,7 +30,7 @@ function fixtureAssignment(name, key, value) {
 }
 
 function forbidden(name) {
-  return /^(?:docs|\.worklogs|\.agents|\.codex|dist)(?:\/|$)/i.test(name) ||
+  return /^(?:docs|\.worklogs|\.agents|\.codex|dist|bosun-capture)(?:\/|$)/i.test(name) ||
     /(?:^|\/)(?:AGENTS\.md|WORKLOG\.md|SUMMARY\.md|config\.local\.js|bosun-rules\.conf|\.env(?:\..*)?|id_rsa|id_ed25519)$/i.test(name) ||
     /(?:^|\/)(?:backup[^/]*\.(?:zip|tar|gz)|[^/]*\.(?:pem|p12|pfx|key))$/i.test(name);
 }

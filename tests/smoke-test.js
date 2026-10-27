@@ -652,7 +652,7 @@ const severityApi = context.BosunSilenceHiderNeedAckSeverity.createNeedAckSeveri
 
 assert.strictEqual(severityApi.parseNeedAckStatusToBucket('Critical'), 'critical');
 assert.strictEqual(severityApi.parseNeedAckStatusToBucket('warning-high'), 'warning');
-assert.strictEqual(severityApi.parseNeedAckStatusToBucket('normal'), 'unknown');
+assert.strictEqual(severityApi.parseNeedAckStatusToBucket('normal'), 'normal');
 assert.strictEqual(
   severityApi.needAckStableKey({ State: { Id: '42' } }, {}),
   'id:42'

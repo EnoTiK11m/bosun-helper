@@ -223,6 +223,7 @@
   let toolbarStatusTitle = '';
   let toolbarStatusTimer = null;
   let newAlertNoticeCounts = { warning: 0, critical: 0, unknown: 0 };
+  let newAlertNoticeStatus = 'loading';
   let newAlertTrackerMutationAllowed = true;
   const groupIdentityApi = globalThis.BosunHelperGroupIdentity || null;
   let visualTrackerLifecycleGeneration = 0;
@@ -296,8 +297,9 @@
     getChildStableKey: (child, group) => needAckSeverityApi?.needAckStableKey?.(child, group) || null,
     getGroupStableKey: (group) => needAckSeverityApi?.needAckGroupStableKey?.(group) || null,
     hasNoteFromActions: (actions) => alertsDataApi?.hasNoteFromActions?.(actions) === true,
-    onChange: ({ counts }) => {
+    onChange: ({ counts, status }) => {
       newAlertNoticeCounts = counts;
+      newAlertNoticeStatus = status || 'unverified';
       if (isFeatureEnabled('visualNewAlertNotifications')) updateNewAlertNotice();
     },
     reportDiagnostics: (eventName, details = '') => reportDiagnostics(eventName, details)
@@ -729,6 +731,7 @@
       get hiddenCount() { return hiddenCount; },
       get lastUserActivityTs() { return lastUserActivityTs; },
       get newAlertNoticeCounts() { return newAlertNoticeCounts; },
+      get newAlertNoticeStatus() { return newAlertNoticeStatus; },
       get showSilenced() { return showSilenced; },
       set showSilenced(value) { showSilenced = value; },
       get soundAlertsEnabled() { return soundAlertsEnabled; },
