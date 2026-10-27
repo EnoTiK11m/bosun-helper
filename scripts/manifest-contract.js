@@ -8,6 +8,7 @@ const BOSUN_PROVIDERS = Object.freeze([
   'config.js',
   'src/shared/shared-utils.js',
   'src/settings/settings.js',
+  'src/settings/settings-compat.js',
   'src/settings/settings-ui.js',
   'src/shared/diagnostics.js',
   'src/shared/sound.js',

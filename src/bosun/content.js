@@ -150,6 +150,7 @@
   let acknowledgedCollapseEnabled = false;
   let soundAlertsEnabled = true;
   let diagnosticsEnabled = false;
+  const settingsCompatApi = globalThis.BosunHelperSettingsCompat;
   const settingsApi = globalThis.BosunHelperSettings || null;
   const settingsStore = settingsApi?.createSettingsStore?.({
     storage: globalThis.chrome?.storage?.local || null,
@@ -159,23 +160,55 @@
   }) || null;
   let settingsSnapshot = settingsApi?.DEFAULTS
     ? JSON.parse(JSON.stringify(settingsApi.DEFAULTS))
-    : {
-        schemaVersion: 1,
-        features: {
-          singleAlertAge: true,
-          checkboxImprovements: true,
-          copyButtons: true,
-          lastActionEnhancements: true,
-          silencedFilter: true,
-          noCommentFilter: true,
-          acknowledgedCollapse: true,
-          soundNotifications: true,
-          visualNewAlertNotifications: true,
-          autoRefresh: true,
-          actionTemplates: true,
-          grafanaIntegration: true
-        }
-      };
+    : settingsCompatApi.createFallbackSnapshot();
+
+  const settingsCompatibility = settingsCompatApi.createSettingsCompatibility({
+    settingsStore,
+    getSettingsSnapshot: () => settingsSnapshot,
+    getStorageChanges: () => globalThis.chrome?.storage?.onChanged,
+    warn: (...args) => console.warn(...args),
+    state: {
+      get showSilenced() { return showSilenced; },
+      set showSilenced(value) { showSilenced = value; },
+      get autoRefreshEnabled() { return autoRefreshEnabled; },
+      set autoRefreshEnabled(value) { autoRefreshEnabled = value; },
+      get autoRefreshIdleSeconds() { return autoRefreshIdleSeconds; },
+      set autoRefreshIdleSeconds(value) { autoRefreshIdleSeconds = value; },
+      get userCommentFilterEnabled() { return userCommentFilterEnabled; },
+      set userCommentFilterEnabled(value) { userCommentFilterEnabled = value; },
+      get acknowledgedCollapseEnabled() { return acknowledgedCollapseEnabled; },
+      set acknowledgedCollapseEnabled(value) { acknowledgedCollapseEnabled = value; },
+      get soundAlertsEnabled() { return soundAlertsEnabled; },
+      set soundAlertsEnabled(value) { soundAlertsEnabled = value; },
+      get diagnosticsEnabled() { return diagnosticsEnabled; },
+      set diagnosticsEnabled(value) { diagnosticsEnabled = value; }
+    },
+    STORAGE_KEY,
+    AUTO_REFRESH_ENABLED_KEY,
+    AUTO_REFRESH_IDLE_SECONDS_KEY,
+    USER_COMMENT_FILTER_ENABLED_KEY,
+    ACKNOWLEDGED_COLLAPSE_ENABLED_KEY,
+    SOUND_ALERTS_ENABLED_KEY,
+    DIAGNOSTICS_ENABLED_KEY,
+    DIAGNOSTICS_TOOLBAR_UI_ENABLED,
+    getChromeLocalStorage: (...args) => getChromeLocalStorage(...args),
+    getChromeStorageLastError: (...args) => getChromeStorageLastError(...args),
+    normalizeAutoRefreshIdleSeconds: (...args) => normalizeAutoRefreshIdleSeconds(...args),
+    reportDiagnostics: (...args) => reportDiagnostics(...args),
+    setToolbarStatus: (...args) => setToolbarStatus(...args),
+    clearToolbarStatus: (...args) => clearToolbarStatus(...args),
+    applySettingsSnapshot: (...args) => applySettingsSnapshot(...args),
+    scheduleAutoRefreshReEnable: (...args) => scheduleAutoRefreshReEnable(...args),
+    applyVisibility: (...args) => applyVisibility(...args),
+    clearAutoRefreshReEnableTimer: (...args) => clearAutoRefreshReEnableTimer(...args),
+    updateAutoRefreshControls: (...args) => updateAutoRefreshControls(...args),
+    applyUserCommentFilter: (...args) => applyUserCommentFilter(...args),
+    updateUserCommentFilterControl: (...args) => updateUserCommentFilterControl(...args),
+    applyAcknowledgedCollapse: (...args) => applyAcknowledgedCollapse(...args),
+    updateAcknowledgedCollapseControl: (...args) => updateAcknowledgedCollapseControl(...args),
+    updateSoundAlertsControl: (...args) => updateSoundAlertsControl(...args),
+    updateDiagnosticsControl: (...args) => updateDiagnosticsControl(...args)
+  });
   const settingsUi = globalThis.BosunHelperSettingsUi?.createSettingsUi?.({
     settingsStore,
     schema: settingsApi?.SCHEMA || [],
@@ -1545,142 +1578,11 @@
   }
 
   function loadState(callback) {
-    if (settingsStore?.start) {
-      settingsStore.start().then(() => {
-        clearToolbarStatus('storage-read');
-        applySettingsSnapshot(settingsStore.getSnapshot(), { initial: true });
-        callback();
-      }).catch((error) => {
-        console.warn('[Bosun plugin] Failed to load saved settings:', error);
-        setToolbarStatus('storage-read', 'Saved settings were not loaded', 'warn', {
-          title: error?.message || String(error),
-          sticky: true
-        });
-        applySettingsSnapshot(settingsSnapshot, { initial: true });
-        callback();
-      });
-      return;
-    }
-    const storage = getChromeLocalStorage();
-    if (!storage) {
-      console.warn('[Bosun plugin] chrome.storage.local unavailable; using defaults');
-      reportDiagnostics('storage-load-unavailable', 'chrome.storage.local unavailable');
-      setToolbarStatus('storage-read', 'Storage unavailable; using defaults', 'warn', {
-        sticky: true,
-        title: 'chrome.storage.local is unavailable, so saved settings cannot be loaded'
-      });
-      callback();
-      return;
-    }
-
-    try {
-      storage.get(
-        [
-          STORAGE_KEY,
-          AUTO_REFRESH_ENABLED_KEY,
-          AUTO_REFRESH_IDLE_SECONDS_KEY,
-          USER_COMMENT_FILTER_ENABLED_KEY,
-          ACKNOWLEDGED_COLLAPSE_ENABLED_KEY,
-          SOUND_ALERTS_ENABLED_KEY,
-          DIAGNOSTICS_ENABLED_KEY
-        ],
-        (result) => {
-          const err = getChromeStorageLastError();
-          if (err) {
-            console.warn('[Bosun plugin] Failed to load saved settings:', err.message || err);
-            reportDiagnostics('storage-load-failed', err.message || 'unknown-error');
-            setToolbarStatus('storage-read', 'Saved settings were not loaded', 'warn', {
-              title: err.message || String(err)
-            });
-          }
-          if (!err) clearToolbarStatus('storage-read');
-          result = result && typeof result === 'object' ? result : {};
-          showSilenced = Boolean(result[STORAGE_KEY]);
-          autoRefreshEnabled = typeof result[AUTO_REFRESH_ENABLED_KEY] === 'boolean'
-            ? result[AUTO_REFRESH_ENABLED_KEY]
-            : true;
-          autoRefreshIdleSeconds = normalizeAutoRefreshIdleSeconds(result[AUTO_REFRESH_IDLE_SECONDS_KEY]);
-          userCommentFilterEnabled = typeof result[USER_COMMENT_FILTER_ENABLED_KEY] === 'boolean'
-            ? result[USER_COMMENT_FILTER_ENABLED_KEY]
-            : false;
-          acknowledgedCollapseEnabled = typeof result[ACKNOWLEDGED_COLLAPSE_ENABLED_KEY] === 'boolean'
-            ? result[ACKNOWLEDGED_COLLAPSE_ENABLED_KEY]
-            : false;
-          soundAlertsEnabled = typeof result[SOUND_ALERTS_ENABLED_KEY] === 'boolean'
-            ? result[SOUND_ALERTS_ENABLED_KEY]
-            : true;
-          diagnosticsEnabled = DIAGNOSTICS_TOOLBAR_UI_ENABLED &&
-            typeof result[DIAGNOSTICS_ENABLED_KEY] === 'boolean'
-            ? result[DIAGNOSTICS_ENABLED_KEY]
-            : false;
-          if (!DIAGNOSTICS_TOOLBAR_UI_ENABLED && result[DIAGNOSTICS_ENABLED_KEY] === true) {
-            storage.set({ [DIAGNOSTICS_ENABLED_KEY]: false });
-          }
-          if (!autoRefreshEnabled) {
-            scheduleAutoRefreshReEnable();
-          }
-          callback();
-        }
-      );
-    } catch (err) {
-      console.warn('[Bosun plugin] Failed to load saved settings:', err);
-      reportDiagnostics('storage-load-failed', err?.message || 'unknown-error');
-      setToolbarStatus('storage-read', 'Saved settings were not loaded', 'warn', {
-        title: err?.message || 'unknown-error'
-      });
-      callback();
-    }
+    return settingsCompatibility.loadState(callback);
   }
 
   function installStorageChangeTracking() {
-    if (settingsStore?.subscribe) {
-      settingsStore.subscribe((next, previous, changedPaths) => {
-        applySettingsSnapshot(next, { previous, changedPaths, initial: false });
-      });
-      return;
-    }
-    const onChanged = globalThis.chrome?.storage?.onChanged;
-    if (!onChanged?.addListener) return;
-
-    onChanged.addListener((changes, areaName) => {
-      if (areaName !== 'local' || !changes || typeof changes !== 'object') return;
-
-      if (STORAGE_KEY in changes) {
-        showSilenced = Boolean(changes[STORAGE_KEY].newValue);
-        applyVisibility();
-      }
-      if (AUTO_REFRESH_ENABLED_KEY in changes) {
-        autoRefreshEnabled = changes[AUTO_REFRESH_ENABLED_KEY].newValue !== false;
-        if (autoRefreshEnabled) clearAutoRefreshReEnableTimer();
-        updateAutoRefreshControls();
-      }
-      if (AUTO_REFRESH_IDLE_SECONDS_KEY in changes) {
-        autoRefreshIdleSeconds = normalizeAutoRefreshIdleSeconds(
-          changes[AUTO_REFRESH_IDLE_SECONDS_KEY].newValue
-        );
-        updateAutoRefreshControls();
-      }
-      if (USER_COMMENT_FILTER_ENABLED_KEY in changes) {
-        userCommentFilterEnabled = Boolean(changes[USER_COMMENT_FILTER_ENABLED_KEY].newValue);
-        applyUserCommentFilter();
-        updateUserCommentFilterControl();
-      }
-      if (ACKNOWLEDGED_COLLAPSE_ENABLED_KEY in changes) {
-        acknowledgedCollapseEnabled = Boolean(
-          changes[ACKNOWLEDGED_COLLAPSE_ENABLED_KEY].newValue
-        );
-        applyAcknowledgedCollapse();
-        updateAcknowledgedCollapseControl();
-      }
-      if (SOUND_ALERTS_ENABLED_KEY in changes) {
-        soundAlertsEnabled = changes[SOUND_ALERTS_ENABLED_KEY].newValue !== false;
-        updateSoundAlertsControl();
-      }
-      if (DIAGNOSTICS_ENABLED_KEY in changes) {
-        diagnosticsEnabled = Boolean(changes[DIAGNOSTICS_ENABLED_KEY].newValue);
-        updateDiagnosticsControl();
-      }
-    });
+    return settingsCompatibility.installStorageChangeTracking();
   }
 
   function updateToggleText() {

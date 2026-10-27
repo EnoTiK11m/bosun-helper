@@ -1325,6 +1325,7 @@ async function testActionTemplatesFollowTextareaRemount() {
   const harness = createActionPageHarness();
   runFiles(harness, [
     'src/settings/settings.js',
+    'src/settings/settings-compat.js',
     'src/bosun/action-templates.js',
     'src/bosun/snapshot-index.js',
     'src/bosun/snapshot-state.js',
