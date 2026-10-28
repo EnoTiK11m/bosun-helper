@@ -7,6 +7,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { updateManifest, buildConfigSource } = require('../scripts/config-sync');
 const { collectRuntime, packageInternal } = require('../scripts/package-internal');
+const { LEDGER_WORKER, LEDGER_IMPORTS } = require('../scripts/manifest-contract');
 
 const project = path.resolve(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-helper-package-test-'));
@@ -48,7 +49,7 @@ function unpack(zip) {
 try {
   writeManifest(manifest); writeConfig(config);
   const paths = new Set(['LICENSE', ...manifest.content_scripts.flatMap(entry => entry.js),
-    ...manifest.web_accessible_resources.flatMap(entry => entry.resources)]);
+    ...manifest.web_accessible_resources.flatMap(entry => entry.resources), LEDGER_WORKER, ...LEDGER_IMPORTS]);
   paths.delete('config.js');
   for (const file of paths) {
     const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true });

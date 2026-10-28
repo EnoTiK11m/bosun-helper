@@ -1,0 +1,51 @@
+importScripts('../../config.js', '../bosun/alert-note-state.js', '../bosun/snapshot-state.js',
+  '../bosun/alert-marker-cache.js', '../shared/note-ledger.js');
+
+(() => {
+  'use strict';
+  const api = globalThis.BosunHelperNoteLedger;
+  const storage = chrome.storage.local;
+  function call(method, argument) {
+    return new Promise((resolve, reject) => {
+      storage[method](argument, value => {
+        if (chrome.runtime.lastError) reject(Error('storage'));
+        else resolve(value);
+      });
+    });
+  }
+  function validate(value) {
+    if (!value || Object.keys(value).some(key => !['version', 'savedAt', 'maps', 'noteState'].includes(key)) ||
+      !value.noteState || Object.keys(value.noteState).some(key => !['version', 'observedAt', 'entries', 'truncated'].includes(key))) return false;
+    const state = BosunHelperSnapshotState.createSnapshotState({ Map, Set });
+    const maps = BosunHelperSnapshotState.getAlertMarkerCacheMaps(state);
+    if (!value.maps || Object.keys(value.maps).length !== Object.keys(maps).length ||
+      Object.keys(value.maps).some(key => !(key in maps) || !Array.isArray(value.maps[key]) || value.maps[key].length > 2000)) return false;
+    const notes = BosunHelperAlertNoteState.createAlertNoteState({});
+    const raw = JSON.stringify(value);
+    const validator = BosunHelperAlertMarkerCache.createAlertMarkerCache({
+      window: { sessionStorage: { getItem: () => raw, removeItem() {} } }, Date,
+      setTimeout, clearTimeout, getAlertMarkerCacheMaps: () => maps,
+      restoreNoteCache: cache => notes.restoreCache(cache), onRestored() {}, reportDiagnostics() {}
+    });
+    return validator.restoreAlertMarkerCacheFromSession();
+  }
+  const store = api.createStore({ read: async key => (await call('get', [key]))[key],
+    write: (key, value) => call('set', { [key]: value }), validate });
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (message?.protocol !== api.PROTOCOL) return;
+    // Вкладка могла закрыться до ответа; это не отменяет уже завершённую запись.
+    const respond = value => { try { reply(value); } catch (_) {} };
+    let origin;
+    try {
+      const url = new URL(sender.url);
+      if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
+        url.protocol !== 'https:' || !globalThis.BosunHelperLocalConfig?.bosunHosts?.some(host => typeof host === 'string' && host.trim().toLowerCase() === url.host) ||
+        (typeof sender.origin === 'string' && sender.origin !== url.origin) ||
+        !['read', 'write'].includes(message.operation) ||
+        (message.operation === 'write' && typeof message.raw !== 'string')) throw Error('sender');
+      origin = url.origin;
+    } catch (_) { respond({ ok: false, reason: 'sender' }); return; }
+    void store.request(origin, message.operation === 'write' ? message.raw : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
+    return true;
+  });
+})();

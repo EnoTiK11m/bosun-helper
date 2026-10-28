@@ -2,7 +2,7 @@
   'use strict';
 
   function createAlertMarkerCache({ window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, onRestored, reportDiagnostics,
-    getNoteCache, restoreNoteCache, canRestore = () => true }) {
+    getNoteCache, restoreNoteCache, canRestore = () => true, onSaved = () => {} }) {
   const ALERT_MARKER_CACHE_SESSION_KEY = 'bosunAlertMarkerCacheV1';
   const ALERT_MARKER_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
   const ALERT_MARKER_CACHE_MAX_ENTRIES_PER_MAP = 2000;
@@ -43,12 +43,14 @@
         Date.now() - lastAlertMarkerCacheSavedAt < ALERT_MARKER_CACHE_MAX_UNCHANGED_AGE_MS
       ) return;
       const savedAt = Date.now();
-      window.sessionStorage.setItem(ALERT_MARKER_CACHE_SESSION_KEY, JSON.stringify({
+      const serialized = JSON.stringify({
         version: ALERT_MARKER_CACHE_SCHEMA_VERSION,
         savedAt,
         maps,
         ...(noteState ? { noteState } : {})
-      }));
+      });
+      try { onSaved(serialized); } catch (_) { reportDiagnostics('note-ledger-publish-failed'); }
+      window.sessionStorage.setItem(ALERT_MARKER_CACHE_SESSION_KEY, serialized);
       lastAlertMarkerCacheSerializedMaps = serializedMaps;
       lastAlertMarkerCacheSavedAt = savedAt;
     } catch (err) {
@@ -66,13 +68,15 @@
     }, Math.max(ALERT_MARKER_CACHE_PERSIST_DELAY_MS, throttleDelay));
   }
 
-  function restoreAlertMarkerCacheFromSession() {
+  function restoreAlertMarkerCacheFromSession(incoming) {
     try {
       if (!canRestore()) return false;
-      const raw = window.sessionStorage.getItem(ALERT_MARKER_CACHE_SESSION_KEY);
+      const external = typeof incoming === 'string';
+      const discard = () => { if (!external) window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY); };
+      const raw = external ? incoming : window.sessionStorage.getItem(ALERT_MARKER_CACHE_SESSION_KEY);
       if (!raw) return false;
       if (raw.length > ALERT_MARKER_CACHE_MAX_RAW_LENGTH) {
-        window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+        discard();
         return false;
       }
       const cached = JSON.parse(raw);
@@ -85,13 +89,13 @@
         ageMs < 0 ||
         ageMs > ALERT_MARKER_CACHE_MAX_AGE_MS
       ) {
-        window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+        discard();
         return false;
       }
 
       const cacheMaps = getAlertMarkerCacheMaps();
       if (Object.keys(cacheMaps).some((name) => !Array.isArray(cached.maps[name]))) {
-        window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+        discard();
         return false;
       }
 
@@ -101,7 +105,7 @@
         const restoredMap = new Map();
         for (const entry of entries.slice(0, ALERT_MARKER_CACHE_MAX_ENTRIES_PER_MAP)) {
           if (!Array.isArray(entry) || entry.length !== 2) {
-            window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+            discard();
             return false;
           }
           const [key, value] = entry;
@@ -110,7 +114,7 @@
           );
           const validValue = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
           if (!validKey || !validValue) {
-            window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+            discard();
             return false;
           }
           restoredMap.set(key, value);
@@ -125,7 +129,7 @@
       }
       const hasNoteState = Object.prototype.hasOwnProperty.call(cached, 'noteState');
       if (restoreNoteCache && hasNoteState && !restoreNoteCache(cached.noteState)) {
-        window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+        discard();
         return false;
       }
       for (const [name, map] of Object.entries(cacheMaps)) {
@@ -139,7 +143,7 @@
       return true;
     } catch (err) {
       try {
-        window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+        if (typeof incoming !== 'string') window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
       } catch (_) {}
       reportDiagnostics('alert-marker-cache-restore-failed', err?.message || 'unknown-error');
       return false;

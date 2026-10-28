@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { validateManifestContract } = require('../../../scripts/manifest-contract');
+const { validateManifestContract, LEDGER_WORKER, LEDGER_IMPORTS, validateLedgerWorker } = require('../../../scripts/manifest-contract');
 const { buildConfigSource } = require('../../../scripts/config-sync');
 
 const CONFIG = Object.freeze({ bosunHosts: Object.freeze(['bosun.example.test']), grafanaHost: 'grafana.example.test',
@@ -42,6 +42,7 @@ function collectSyntheticRuntime(root, input) {
   assert.ok(input.web_accessible_resources?.length === 2 &&
     input.web_accessible_resources[1].resources?.includes('src/grafana/grafana-page.js'), 'Unexpected synthetic resource groups');
   const manifest = { manifest_version: 3, name: 'Bosun Helper synthetic MV3', version: '0.0.1', permissions: ['storage'],
+    background: { service_worker: LEDGER_WORKER },
     content_scripts: input.content_scripts.map((entry, i) => ({ js: [...entry.js], run_at: entry.run_at,
       ...(entry.world ? { world: entry.world } : {}), matches: [`https://${i === 1 ? CONFIG.grafanaHost : CONFIG.bosunHosts[0]}/*`] })),
     web_accessible_resources: input.web_accessible_resources.map((entry, i) => ({ resources: [...entry.resources],
@@ -53,7 +54,7 @@ function collectSyntheticRuntime(root, input) {
     ['mv3-probe.js', Buffer.from('(' + nativeProbe.toString() + ')();\n')],
     ['mv3-host.html', Buffer.from('<!doctype html><title>MV3 fixture storage host</title>')]]);
   const required = new Set(['LICENSE', ...manifest.content_scripts.flatMap(entry => entry.js),
-    ...manifest.web_accessible_resources.flatMap(entry => entry.resources)]);
+    ...manifest.web_accessible_resources.flatMap(entry => entry.resources), LEDGER_WORKER, ...LEDGER_IMPORTS]);
   for (const file of required) {
     if (files.has(file)) continue;
     assert.ok(typeof file === 'string' && /^(?:src\/[a-z0-9/-]+\.js|assets\/[a-z0-9/_-]+\.wav|LICENSE)$/.test(file), 'Unsafe synthetic runtime path');
@@ -61,6 +62,7 @@ function collectSyntheticRuntime(root, input) {
     assert.ok(resolved.startsWith(fs.realpathSync(root) + path.sep), 'Synthetic runtime must stay inside source root');
     files.set(file, fs.readFileSync(resolved));
   }
+  validateLedgerWorker(files.get(LEDGER_WORKER).toString('utf8'));
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
   return { manifest, files };
 }

@@ -228,6 +228,58 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await closePage(unknown);
     await closePage(slow); await closePage(slowStorage);
     await browser.send('Extensions.uninstall', { id: slowId }); installed.delete(slowId);
+    const ledgerFixture = buildSyntheticExtension(root); fixtures.push(ledgerFixture);
+    const ledgerId = await load(ledgerFixture);
+    const ledgerStorage = await createPage(`chrome-extension://${ledgerId}/mv3-host.html`, false);
+    const versions = new Map(), workerErrors = [];
+    ledgerStorage.client.events.set('ServiceWorker.workerVersionUpdated', [event => {
+      for (const version of event.versions) versions.set(version.versionId, version);
+    }]);
+    ledgerStorage.client.events.set('ServiceWorker.workerErrorReported', [() => workerErrors.push('worker-error')]);
+    await ledgerStorage.client.send('ServiceWorker.enable');
+    await value(ledgerStorage.client, `chrome.storage.local.set(${JSON.stringify({ ...seed, [visualKey]: true })}).then(()=>true)`);
+    const ledgerProducer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-producer=1`, true, { payload: slowPayload });
+    await isolated(ledgerProducer, ledgerId);
+    const ledgerKey = 'bosunAlertNoteLedgerV1';
+    await waitFor(() => value(ledgerStorage.client, `chrome.storage.local.get(${JSON.stringify(ledgerKey)}).then(v=>Boolean(v[${JSON.stringify(ledgerKey)}]?.entries?.length))`),
+      'native owner must publish the bounded Note ledger');
+    const persisted = await value(ledgerStorage.client, `chrome.storage.local.get(${JSON.stringify(ledgerKey)}).then(v=>v[${JSON.stringify(ledgerKey)}].entries[0])`);
+    assert.deepEqual(JSON.parse(persisted.raw).noteState.entries, [['id:123', 'absent', 'warning']]);
+    await closePage(ledgerProducer);
+    const worker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'running ledger worker');
+    await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: worker.versionId });
+    await waitFor(async () => versions.get(worker.versionId)?.runningStatus === 'stopped', 'stopped ledger worker');
+    const ledgerReader = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-reader=1`, true, { delayMs: 4050, payload: slowPayload });
+    const ledgerContext = await isolated(ledgerReader, ledgerId);
+    await waitFor(() => value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
+      'cold tab must restore the ledger after worker restart');
+    assert.equal(ledgerReader.alertsReceivedAt, null, 'Ledger restore must precede the first HTTP receipt');
+    assert.ok((await value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent')).includes('Warn: 1'));
+    const older = JSON.parse(persisted.raw); older.noteState.observedAt -= 1;
+    const rejectedOld = await value(ledgerReader.client, `chrome.runtime.sendMessage(${JSON.stringify({ protocol: 'bosun-note-ledger-v1', operation: 'write', raw: JSON.stringify(older) })})`, ledgerContext);
+    assert.equal(rejectedOld.changed, false, 'Restarted worker must reject a late older writer');
+    const rejectedOrigin = await value(ledgerStorage.client, 'chrome.runtime.sendMessage({protocol:"bosun-note-ledger-v1",operation:"read"})');
+    assert.equal(rejectedOrigin.ok, false, 'An extension page must not impersonate a Bosun sender');
+    await waitFor(async () => ledgerReader.alertsReceivedAt !== null && await value(ledgerReader.client,
+      'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'fresh ledger reader before navigation');
+    const nativeDocument = await value(ledgerReader.client, '__bosunMv3Probe.id', ledgerContext);
+    const nativeListeners = await value(ledgerReader.client, '__bosunMv3Probe.listeners()', ledgerContext);
+    const history = await ledgerReader.client.send('Page.getNavigationHistory');
+    const entry = history.entries[history.currentIndex];
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const awayLoaded = ledgerReader.client.once('Page.loadEventFired');
+      await ledgerReader.client.send('Page.navigate', { url: `https://${CONFIG.bosunHosts[0]}/away-ledger` }); await awayLoaded;
+      await ledgerReader.client.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+      await waitFor(() => value(ledgerReader.client, 'location.pathname === "/" && document.readyState === "complete"'), 'ledger Back restore');
+      const restoredContext = await isolated(ledgerReader, ledgerId);
+      assert.equal(await value(ledgerReader.client, '__bosunMv3Probe.id', restoredContext), nativeDocument,
+        'Ledger messaging must retain the actual document through BFCache');
+      await waitFor(async () => await value(ledgerReader.client, '__bosunMv3Probe.listeners()', restoredContext) === nativeListeners,
+        'ledger listener resources after resume');
+    }
+    assert.deepEqual(workerErrors, []); assert.deepEqual(ledgerReader.errors, []);
+    await closePage(ledgerReader); await closePage(ledgerStorage);
+    await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);
     const missing = buildSyntheticExtension(root); fixtures.push(missing);
     fs.unlinkSync(path.join(missing.directory, 'src/shared/sound.js'));
     await assert.rejects(async () => {

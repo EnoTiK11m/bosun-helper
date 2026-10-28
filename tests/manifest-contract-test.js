@@ -3,11 +3,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { BOSUN_PROVIDERS, BOSUN_EDGES, validateManifestContract } = require('../scripts/manifest-contract');
+const { BOSUN_PROVIDERS, BOSUN_EDGES, LEDGER_WORKER, validateLedgerWorker, validateManifestContract } = require('../scripts/manifest-contract');
 const root = path.resolve(__dirname, '..');
 // Только состав/порядок: адреса локального manifest не попадают в fixtures или output.
 const source = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const fixture = () => ({ manifest_version: source.manifest_version,
+  background: { ...source.background },
   content_scripts: source.content_scripts.map(({ js, world, run_at, all_frames }) =>
     ({ js: [...js], world, run_at, all_frames })) });
 let rejected = 0;
@@ -18,6 +19,13 @@ function rejects(mutate, label) {
   rejected++;
 }
 validateManifestContract(fixture());
+const workerSource = fs.readFileSync(path.join(root, LEDGER_WORKER), 'utf8');
+validateLedgerWorker(workerSource);
+assert.throws(() => validateLedgerWorker(workerSource.replace('../bosun/alert-note-state.js', '../config.local.js')));
+assert.throws(() => validateLedgerWorker(workerSource.replace("'../../config.js'", 'location.href')));
+rejects(m => { delete m.background; }, 'missing worker');
+rejects(m => { m.background.type = 'module'; }, 'worker type');
+rejects(m => { m.background.service_worker = 'config.local.js'; }, 'worker path');
 for (const file of [...BOSUN_PROVIDERS, 'src/bosun/content.js']) {
   rejects(m => m.content_scripts[0].js.splice(m.content_scripts[0].js.indexOf(file), 1), `remove ${file}`);
   rejects(m => m.content_scripts[0].js.push(file), `duplicate ${file}`);

@@ -600,6 +600,22 @@
       });
   }
 
+  const noteLedgerClient = globalThis.BosunHelperNoteLedger?.createClient?.({
+    getRuntime: () => globalThis.chrome?.runtime,
+    canRun: () => isConfiguredBosunHost() && isDashboardEnhancementsPage(),
+    canPublish: () => Boolean(snapshotState.latestAlertsTrackerOwner && getAlertNoteSnapshot() &&
+      (!refreshCoordinatorApi || refreshCoordinatorApi.ownsSnapshot?.(snapshotState.latestAlertsPayload) === true)),
+    restore: raw => {
+      if (getAlertNoteSnapshot()) return;
+      const incoming = JSON.parse(raw), current = alertNoteStateApi?.getRestoredSnapshot();
+      if (current && current.observedAt >= incoming?.noteState?.observedAt) return;
+      if (alertMarkerCacheApi.restoreAlertMarkerCacheFromSession(raw)) {
+        applyNeedsAckMarkersFromData();
+        newAlertTrackerApi?.refreshPresentation?.();
+      }
+    },
+    reportDiagnostics
+  }) || null;
   const alertMarkerCacheApi = globalThis.BosunHelperAlertMarkerCache.createAlertMarkerCache({
     window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, reportDiagnostics,
     canRestore: () => !getAlertNoteSnapshot(),
@@ -610,6 +626,7 @@
       return alertNoteStateApi.exportCache() || { version: 1, observedAt: view.observedAt, truncated: true, entries: [] };
     },
     restoreNoteCache: cache => alertNoteStateApi?.restoreCache(cache) === true,
+    onSaved: raw => noteLedgerClient?.publish(raw),
     onRestored: ({ hasNoteState, observedAt } = {}) => {
       snapshotState.alertDataIndexReady = true;
       alertMarkersFromCache = true;
@@ -965,6 +982,7 @@
 
   function clearAlertDerivedState() {
     alertMarkerCacheApi.flushPending();
+    noteLedgerClient?.stop();
     invalidatePrimePresentation();
     alertNoteStateApi?.clear();
     snapshotState.alertsPayloadApplyVersion += 1;
@@ -1012,10 +1030,12 @@
   function handleRouteChange() {
     if (isDashboardEnhancementsPage()) {
       if (!snapshotState.alertDataIndexReady) restoreAlertMarkerCacheFromSession();
+      void noteLedgerClient?.start();
       scheduleTopBarMount();
       refreshCoordinatorApi?.start?.();
       refreshCoordinatorApi?.requestRefresh?.('route-change');
     } else {
+      alertMarkerCacheApi.flushPending();
       disconnectTopBarMountObserver();
       refreshCoordinatorApi?.stop?.();
       settingsUi?.close?.({ restoreFocus: false });
@@ -2935,6 +2955,7 @@
     installStorageChangeTracking();
     restoreNeedAckSoundBaselineFromSession();
     restoreAlertMarkerCacheFromSession();
+    void noteLedgerClient?.start();
     window.addEventListener('pagehide', (event) => {
       startupLifecycle.suspended = true;
       if (event?.persisted !== true) {
@@ -2948,11 +2969,13 @@
       ruleGraphResolver?.stop?.();
       if (event?.persisted !== true) settingsUi?.destroy?.();
       alertMarkerCacheApi.flushPending();
+      noteLedgerClient?.stop();
     });
     window.addEventListener('pageshow', (event) => {
       if (event?.persisted !== true || startupLifecycle.destroyed) return;
       startupLifecycle.suspended = false;
       expireRestoredNoteMarkers();
+      void noteLedgerClient?.start();
       finishStartupIfActive();
       scheduleStartupFollowup();
     });

@@ -14,6 +14,7 @@ const BOSUN_PROVIDERS = Object.freeze([
   'src/shared/sound.js',
   'src/bosun/alerts-data.js',
   'src/bosun/alert-note-state.js',
+  'src/shared/note-ledger.js',
   'src/bosun/single-alert-age.js',
   'src/bosun/needack-baseline.js',
   'src/bosun/needack-severity.js',
@@ -52,9 +53,21 @@ const IDENTITY = Object.freeze([
   Object.freeze(['src/bosun/group-identity-page.js', 'MAIN']),
   Object.freeze(['src/bosun/group-identity.js', 'ISOLATED'])
 ]);
+const LEDGER_WORKER = 'src/background/note-ledger-worker.js';
+const LEDGER_IMPORTS = Object.freeze(['config.js', 'src/bosun/alert-note-state.js', 'src/bosun/snapshot-state.js',
+  'src/bosun/alert-marker-cache.js', 'src/shared/note-ledger.js']);
+function validateLedgerWorker(source) {
+  const matches = [...source.matchAll(/\bimportScripts\(([^)]*)\)/g)];
+  assert.equal(matches.length, 1, 'Expected one static worker import list');
+  const paths = [...matches[0][1].matchAll(/'([^']+)'/g)].map(match =>
+    require('node:path').posix.normalize(require('node:path').posix.join('src/background', match[1])));
+  assert.equal(matches[0][1].replace(/'[^']+'/g, '').replace(/[\s,]/g, ''), '', 'Dynamic worker imports are forbidden');
+  assert.deepEqual(paths, LEDGER_IMPORTS, 'Worker imports drifted from packaging contract');
+}
 
 function validateManifestContract(manifest) {
   assert.equal(manifest.manifest_version, 3, 'Expected MV3');
+  assert.deepEqual(manifest.background, { service_worker: LEDGER_WORKER }, 'Unexpected ledger worker');
   const entries = manifest.content_scripts;
   assert.ok(Array.isArray(entries) && entries.length === 4, 'Expected four content entries');
   for (const entry of entries) {
@@ -91,4 +104,4 @@ function validateManifestContract(manifest) {
   assert.ok(positions[0] < positions[1], 'MAIN identity guard must precede isolated bootstrap');
 }
 
-module.exports = { BOSUN_PROVIDERS, BOSUN_EDGES, validateManifestContract };
+module.exports = { BOSUN_PROVIDERS, BOSUN_EDGES, LEDGER_WORKER, LEDGER_IMPORTS, validateLedgerWorker, validateManifestContract };

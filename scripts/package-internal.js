@@ -5,6 +5,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { ConfigSyncError, loadConfigFile, buildConfigSource, verifyGeneratedContents } = require('./config-sync');
+const { LEDGER_WORKER, LEDGER_IMPORTS, validateLedgerWorker } = require('./manifest-contract');
 
 class PackageError extends Error {}
 
@@ -76,7 +77,7 @@ function collectRuntime(root) {
   ensure(manifest.version.split('.').every(part => Number(part) <= 65535) &&
     manifest.version.split('.').some(part => Number(part) > 0), 'Invalid Manifest V3 version components.');
   ensure(Object.keys(manifest).every(key => ['manifest_version', 'name', 'version', 'description',
-    'permissions', 'content_scripts', 'web_accessible_resources'].includes(key)),
+    'permissions', 'background', 'content_scripts', 'web_accessible_resources'].includes(key)),
   'Unsupported manifest field; review packaging dependencies first.');
   ensure(JSON.stringify(manifest.permissions) === '["storage"]', 'Unexpected manifest permissions.');
   ensure(manifest.content_scripts?.length === 4 && manifest.web_accessible_resources?.length === 2,
@@ -96,6 +97,11 @@ function collectRuntime(root) {
       !entries[0].all_frames, 'Missing or unsafe group identity content script.');
   }
   const paths = new Set(['manifest.json', 'config.js', 'LICENSE']);
+  ensure(JSON.stringify(manifest.background) === JSON.stringify({ service_worker: LEDGER_WORKER }), 'Unexpected worker dependency.');
+  paths.add(LEDGER_WORKER);
+  try { validateLedgerWorker(readRuntimeFile(root, LEDGER_WORKER).toString('utf8')); }
+  catch (_) { throw new PackageError('Worker import contract failed.'); }
+  for (const file of LEDGER_IMPORTS) paths.add(file);
   for (const entry of manifest.content_scripts) {
     ensure(Object.keys(entry).every(key => ['matches', 'js', 'run_at', 'world'].includes(key)),
       'Unsupported content script option.');

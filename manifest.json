@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "background": { "service_worker": "src/background/note-ledger-worker.js" },
   "name": "Bosun Helper",
   "version": "2.0.5",
   "description": "Браузерный плагин для дашборда Bosun, который снижает визуальный шум и ускоряет работу дежурного с алертами",
@@ -42,6 +43,7 @@
         "src/shared/sound.js",
         "src/bosun/alerts-data.js",
         "src/bosun/alert-note-state.js",
+        "src/shared/note-ledger.js",
         "src/bosun/single-alert-age.js",
         "src/bosun/needack-baseline.js",
         "src/bosun/needack-severity.js",

@@ -14,10 +14,11 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
         State: { Id: id, CurrentStatus: 'warning', Actions: noted === id ? [{ Type: 'Note' }] : [] } }))
     }], Acknowledged: [] } });
     const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
-    async function create(start) {
+    async function create(start, ledgerRead = false) {
       const frame = document.createElement('iframe'); frame.src = '/';
       await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); }); frames.push(frame);
       const win = frame.contentWindow, timers = new Map(); let next = 0;
+      const ledgerCallbacks = [];
       win.Date.now = () => clock;
       win.setTimeout = (fn, delay) => { timers.set(++next, { fn, delay }); return next; };
       win.clearTimeout = id => timers.delete(id);
@@ -25,7 +26,9 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       for (const source of sources) win.eval(source);
       const seed = Object.fromEntries(win.BosunHelperSettings.SCHEMA.filter(item => item.path.startsWith('features.'))
         .map(item => [item.storageKey, item.path === 'features.visualNewAlertNotifications']));
-      win.chrome = { runtime: { lastError: null }, storage: { local: {
+      win.chrome = { runtime: { lastError: null, ...(ledgerRead ? {
+        sendMessage(message, callback) { ledgerCallbacks.push({ message, callback }); }
+      } : {}) }, storage: { local: {
         get(keys, callback) { callback(Object.fromEntries(keys.map(name => [name, seed[name]]))); },
         set(values, callback) { if (Object.keys(values).some(name => name.startsWith('bosunNewAlertsAwaitingNoteV1:'))) writes++; callback?.(); }
       }, onChanged: { addListener() {}, removeListener() {} } } };
@@ -45,7 +48,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
         provisional: win.document.querySelectorAll('[data-note-freshness="unverified"]').length,
         labelsUnverified: [...win.document.querySelectorAll('.bosun-old-no-note-icon')].every(icon => icon.title.includes('не проверено')),
         ready: hooks.startupState().ready });
-      return { win, hooks, timers, facts };
+      return { win, hooks, timers, facts, ledgerCallbacks };
     }
     try {
       sessionStorage.removeItem(key);
@@ -61,6 +64,19 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       const routeRestored = restored.facts();
       restored.hooks.applyAlertsPayload(payload(1), { source: 'follower' });
       const fresh = restored.facts(), lateRestoreRejected = restored.hooks.restoreMarkerCache().restored === false;
+      sessionStorage.removeItem(key);
+      const late = await create(true, true);
+      late.hooks.applyAlertsPayload(payload(1), { source: 'follower' }); const beforeLate = late.facts();
+      late.ledgerCallbacks[0].callback({ ok: true, raw: saved }); await settle();
+      const lateResponseIgnored = JSON.stringify(beforeLate) === JSON.stringify(late.facts());
+      const suspended = await create(true, true);
+      suspended.win.dispatchEvent(new suspended.win.PageTransitionEvent('pagehide', { persisted: true }));
+      suspended.win.dispatchEvent(new suspended.win.PageTransitionEvent('pageshow', { persisted: true }));
+      const beforeOld = suspended.facts();
+      suspended.ledgerCallbacks[0].callback({ ok: true, raw: saved }); await settle();
+      const oldGenerationIgnored = JSON.stringify(beforeOld) === JSON.stringify(suspended.facts());
+      suspended.ledgerCallbacks[1].callback({ ok: true, raw: saved }); await settle();
+      const resumedLedger = suspended.facts();
       sessionStorage.setItem(key, saved);
       const expiring = await create(true); clock += 600001;
       expiring.hooks.runDomRefreshPass({ preserveExistingOnNone: true });
@@ -73,6 +89,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       sessionStorage.setItem(key, JSON.stringify({ ...staleWritten, savedAt: clock }));
       const expiredAtStartup = await create(true);
       return { before, routeRestored, fresh, expired, expiredAtStartup: expiredAtStartup.facts(), positiveCleared, lateRestoreRejected,
+        lateResponseIgnored, oldGenerationIgnored, resumedLedger,
         identity: Object.entries(maps).every(([name, map]) => restored.hooks.markerCacheMaps()[name] === map),
         observedAt: blob.noteState.observedAt, lateObservedAt: staleWritten.noteState?.observedAt ?? null,
         entries: blob.noteState.entries.length, writes, requests };
@@ -94,6 +111,8 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
     assert.ok(row.notice.includes('не проверено'));
   }
   assert.equal(result.positiveCleared, true); assert.equal(result.lateRestoreRejected, true); assert.equal(result.identity, true);
+  assert.equal(result.lateResponseIgnored, true); assert.equal(result.oldGenerationIgnored, true);
+  assert.equal(result.resumedLedger.warning, 1); assert.ok(result.resumedLedger.notice.includes('состояние не проверено'));
   assert.equal(result.writes, 0, 'Restored presentation must not publish tracker data');
   console.log('Session Note cache Chromium passed (new document, provisional markers/banner, receipt TTL, fresh override, stale restore and cleanup).');
 };

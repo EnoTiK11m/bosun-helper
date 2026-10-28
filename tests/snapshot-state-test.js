@@ -48,6 +48,7 @@ function createHarness(source = fs.readFileSync(path.join(root, 'src/bosun/conte
   };
   options.configureContext?.(context);
   vm.runInNewContext(fs.readFileSync(path.join(root, 'src/settings/settings-compat.js'), 'utf8'), context);
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'src/shared/note-ledger.js'), 'utf8'), context);
   for (const file of ['alert-note-state', 'snapshot-index', 'snapshot-state', 'alert-marker-cache', 'acknowledged-compact', 'priority-ui']) {
     vm.runInNewContext(fs.readFileSync(path.join(root, 'src/bosun/' + file + '.js'), 'utf8'), context);
   }

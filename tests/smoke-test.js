@@ -117,6 +117,7 @@ for (const file of [
   'src/bosun/alerts-data.js',
 
   'src/bosun/alert-note-state.js',
+  'src/shared/note-ledger.js',
   'src/bosun/single-alert-age.js',
   'src/bosun/needack-baseline.js',
   'src/bosun/needack-severity.js',
