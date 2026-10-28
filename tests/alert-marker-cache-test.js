@@ -13,7 +13,7 @@ function loadFactory() {
   return context.BosunHelperAlertMarkerCache.createAlertMarkerCache;
 }
 
-function harness(create = loadFactory()) {
+function harness(create = loadFactory(), options = {}) {
   let now = 1000000, nextTimer = 0, restored = 0, fault = '';
   let maps = { first: new Map(), second: new Map() };
   const timers = new Map(), storage = new Map(), trace = [];
@@ -31,7 +31,8 @@ function harness(create = loadFactory()) {
     clearTimeout(id) { assert.ok(timers.delete(id)); trace.push(['cancel']); },
     getAlertMarkerCacheMaps: () => maps,
     onRestored() { restored++; },
-    reportDiagnostics(event, message) { trace.push(['error', event, message]); }
+    reportDiagnostics(event, message) { trace.push(['error', event, message]); },
+    ...options
   });
   return {
     cache, timers, storage, trace,
@@ -165,6 +166,30 @@ if (require.main === module) {
   assert.ok(entries[0].js.indexOf(file) < entries[0].js.indexOf('src/bosun/content.js'));
   assert.ok(!entries[0].all_frames);
   runContract();
+  {
+    const h = harness(loadFactory(), { restoreNoteCache: () => true, getNoteCache: () => null });
+    h.maps = { childHasNoteById: new Map(), childHasUserCommentById: new Map(), childOldNoNoteById: new Map() };
+    h.seed({ maps: { childHasNoteById: [['positive', true]], childHasUserCommentById: [['positive', true]], childOldNoNoteById: [['problem', true]] } });
+    assert.equal(h.cache.restoreAlertMarkerCacheFromSession(), true);
+    assert.equal(h.maps.childHasNoteById.get('positive'), false, 'Restored Note must not be treated as current confirmation');
+    assert.equal(h.maps.childHasUserCommentById.get('positive'), false, 'Restored comment must not hide SLA alerts');
+    assert.equal(h.maps.childOldNoNoteById.get('problem'), true);
+  }
+  for (const noteState of [false, null, { version: 2 }, { observedAt: 1 }]) {
+    const h = harness(loadFactory(), { restoreNoteCache: () => false });
+    h.maps.first.set('current', true); h.seed({ noteState });
+    assert.equal(h.cache.restoreAlertMarkerCacheFromSession(), false);
+    assert.deepEqual([...h.maps.first], [['current', true]], 'Invalid Note metadata must not partially restore maps');
+    assert.equal(h.storage.has(key), false);
+  }
+  {
+    const noteState = { version: 1, observedAt: 1000000, entries: [['id:1', 'absent', 'warning']], truncated: false };
+    const h = harness(loadFactory(), { getNoteCache: () => noteState, canRestore: () => false });
+    h.cache.flushAlertMarkerCacheToSession();
+    assert.deepEqual(JSON.parse(h.storage.get(key)).noteState, noteState);
+    assert.equal(h.cache.restoreAlertMarkerCacheFromSession(), false);
+    assert.equal(h.storage.has(key), true, 'A late cache must be ignored without deleting persistence');
+  }
   console.log('Alert marker cache tests passed');
 }
 

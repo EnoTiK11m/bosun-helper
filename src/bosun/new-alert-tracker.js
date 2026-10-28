@@ -16,6 +16,7 @@
       getGroupStableKey = () => null,
       hasNoteFromActions = () => false,
       getNoteSnapshot = null,
+      getRestoredNoteSnapshot = null,
       onChange = () => {},
       reportDiagnostics = () => {}
     } = options;
@@ -60,6 +61,20 @@
         }
         onChange({ counts: snapshot.counts, total: snapshot.total, unknownNotes,
           status: snapshot.complete && !unknownNotes ? 'observed' : 'incomplete' });
+        return;
+      }
+      const cached = getRestoredNoteSnapshot?.();
+      if (cached?.isCurrent()) {
+        const counts = { ...cached.counts };
+        let total = cached.total;
+        // Непроверенный кеш не опровергает ожидания другой вкладки, даже при ранее сохранённом Note.
+        for (const [identity, value] of tracked) {
+          if (cached.getById(identity)?.lastKnownNote === 'absent') continue;
+          const severity = normalizeSeverity(value.severity);
+          counts[severity] = (counts[severity] || 0) + 1;
+          total++;
+        }
+        onChange({ counts, total, unknownNotes: cached.unknownCount, status: 'unverified' });
         return;
       }
       const counts = { warning: 0, critical: 0, unknown: 0 };

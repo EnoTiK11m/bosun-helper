@@ -217,12 +217,12 @@ module.exports = async function runAccessibilityCopyScenarios({ client, contentS
   assert.deepStrictEqual(accessibilityResult.trackerReconcileMarkers, ['leader']);
   assert.deepStrictEqual(accessibilityResult.refreshIntervals, { visible: 4000, hidden: 10000 });
   assert.deepStrictEqual(accessibilityResult.restoredMarker, {
-    restored: true,
-    note: true,
+    restored: false,
+    note: false,
     warning: false
   });
   assert.deepStrictEqual(accessibilityResult.markerOnActionRoute, { ready: false, note: false });
-  assert.deepStrictEqual(accessibilityResult.markerAfterDashboardReturn, { ready: true, note: true });
+  assert.deepStrictEqual(accessibilityResult.markerAfterDashboardReturn, { ready: true, note: false }, 'Route restore must not confirm a cached positive Note');
   assert.deepStrictEqual(
     accessibilityResult.incompleteMarkerCache,
     { restored: false, note: false, warning: false },

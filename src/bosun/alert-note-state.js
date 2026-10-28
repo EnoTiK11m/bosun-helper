@@ -1,6 +1,16 @@
 (() => {
   'use strict';
 
+  const CACHE_TTL_MS = 10 * 60 * 1000;
+  const CACHE_LIMIT = 2000;
+  const strongCacheIdentity = value => typeof value === 'string' && value.length <= 1000 && /^(?:id:|ak:|grp-ak:).+/.test(value);
+
+  function createRestoredView(fields, records, isCurrent) {
+    return Object.freeze({ ...fields, status: 'unverified', complete: false,
+      counts: Object.freeze(fields.counts), getById: identity => records.get(identity) || null,
+      records: () => records.values(), isCurrent: () => isCurrent(fields.generation) });
+  }
+
   function createView(fields, records, byEntity, ids, unknown, isCurrent) {
     // Замыкания view не должны разделять контекст временных кандидатов с исходными объектами DOM/API.
     return Object.freeze({ ...fields,
@@ -13,12 +23,13 @@
 
   function createAlertNoteState({ readEvidence, normalizeChildren, getChildStableKey, getGroupStableKey,
     getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {} }) {
-    let generation = 0, revision = 0, latest = null, latestPayload = null;
+    let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
     const unknown = Object.freeze({ note: 'unknown', hasUserComment: false, reason: 'missing-evidence' });
     const isCurrent = value => value === generation;
 
     function update(payload, metadata = {}) {
       const currentGeneration = ++generation;
+      restored = null;
       const previous = latest;
       const observedAt = Number.isFinite(metadata.observedAt) ? metadata.observedAt
         : previous && payload === latestPayload && previous.sourceVersion === metadata.sourceVersion ? previous.observedAt : now();
@@ -98,8 +109,54 @@
         latest.markerGeneration === markerGeneration && latest.isCurrent() ? latest : null;
     }
 
-    function clear() { generation++; latest = null; latestPayload = null; }
-    return Object.freeze({ update, getSnapshot, clear });
+    function exportCache() {
+      if (!latest?.isCurrent() || !Number.isFinite(latest.observedAt) ||
+        now() < latest.observedAt || now() - latest.observedAt > CACHE_TTL_MS) return null;
+      const absent = [], present = [];
+      let truncated = !latest.complete;
+      for (const record of latest.records()) {
+        if (!strongCacheIdentity(record.identity) || !['present', 'absent'].includes(record.note)) { truncated = true; continue; }
+        const rows = record.note === 'absent' ? absent : present;
+        if (rows.length < CACHE_LIMIT) rows.push([record.identity, record.note, record.severity]);
+        else truncated = true;
+      }
+      const entries = absent.concat(present);
+      if (entries.length > CACHE_LIMIT) truncated = true;
+      return { version: 1, observedAt: latest.observedAt, truncated, entries: entries.slice(0, CACHE_LIMIT) };
+    }
+
+    function restoreCache(cache) {
+      if (latest) return false;
+      try {
+        const age = now() - cache?.observedAt;
+        if (cache?.version !== 1 || !Number.isFinite(cache.observedAt) || !Number.isFinite(age) || age < 0 ||
+          age > CACHE_TTL_MS || typeof cache.truncated !== 'boolean' || !Array.isArray(cache.entries) ||
+          cache.entries.length > CACHE_LIMIT) return false;
+        const records = new Map(), counts = { warning: 0, critical: 0, unknown: 0 };
+        let total = 0, unknownCount = 0;
+        for (const row of cache.entries) {
+          if (!Array.isArray(row) || row.length !== 3 || !strongCacheIdentity(row[0]) || records.has(row[0]) ||
+            !['present', 'absent'].includes(row[1]) || !['warning', 'critical', 'normal', 'unknown'].includes(row[2])) return false;
+          const [identity, lastKnownNote, severity] = row;
+          records.set(identity, Object.freeze({ identity, note: 'unknown', lastKnownNote, severity }));
+          if (lastKnownNote === 'absent') { total++; counts[severity] = (counts[severity] || 0) + 1; }
+          else unknownCount++;
+        }
+        restored = createRestoredView({ generation: ++generation, observedAt: cache.observedAt,
+          counts, total, unknownCount, truncated: cache.truncated }, records, isCurrent);
+        return true;
+      } catch (_) { reportDiagnostics('note-cache-invalid'); return false; }
+    }
+
+    function getRestoredSnapshot() {
+      if (restored && (!Number.isFinite(now()) || now() < restored.observedAt || now() - restored.observedAt > CACHE_TTL_MS)) {
+        generation++; restored = null;
+      }
+      return restored?.isCurrent() ? restored : null;
+    }
+
+    function clear() { generation++; latest = null; latestPayload = null; restored = null; }
+    return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot });
   }
 
   globalThis.BosunHelperAlertNoteState = Object.freeze({ createAlertNoteState });

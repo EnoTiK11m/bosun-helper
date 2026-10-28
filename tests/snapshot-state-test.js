@@ -113,7 +113,7 @@ function runContract(source) {
   h.api.flushAlertMarkerCacheToSession();
   h.api.collections.childHasNoteById.clear();
   const beforeRestore = h.api.read();
-  assert.strictEqual(h.api.restoreAlertMarkerCacheFromSession(), true);
+  assert.strictEqual(h.api.restoreAlertMarkerCacheFromSession(), false, 'Cache must not overwrite a live Note snapshot');
   assert.strictEqual(h.api.read().alertsPayloadApplyVersion, beforeRestore.alertsPayloadApplyVersion);
   assert.strictEqual(h.api.read().alertMarkerIndexGeneration, beforeRestore.alertMarkerIndexGeneration);
   h.assertReferences(); traces.push(h.read());
@@ -171,6 +171,7 @@ function runCacheAdapterContract(source) {
   }
   checkReferences();
   for (let i = 0; i < 2010; i++) first.childHasNoteById.set('synthetic-' + i, true);
+  for (let i = 0; i < 2010; i++) first.childOldNoNoteById.set('synthetic-' + i, true);
   first.childHasNoteById.set('x'.repeat(1001), true);
   api.collections.childPriorityById.set('not-cached', true);
   api.flushAlertMarkerCacheToSession();
@@ -179,7 +180,9 @@ function runCacheAdapterContract(source) {
   assert.strictEqual(cached.maps.childHasNoteById.length, 2000);
   for (const map of Object.values(first)) map.clear();
   assert.strictEqual(api.restoreAlertMarkerCacheFromSession(), true);
-  assert.strictEqual(first.childHasNoteById.size, 2000);
+  assert.strictEqual(first.childHasNoteById.size, 2000, 'Restore retains identity keys required by the strict matcher');
+  assert.strictEqual([...first.childHasNoteById.values()].some(Boolean), false, 'Cached positive Note is not a current confirmation');
+  assert.strictEqual(first.childOldNoNoteById.size, 2000, 'Known problems retain the bounded restore contract');
   assert.strictEqual(api.collections.childPriorityById.get('not-cached'), true, 'Non-cache indexes must not be restored or cleared');
   checkReferences(); records.push(h.read());
   for (const corrupt of [

@@ -87,6 +87,55 @@ assert.equal(sectionView.getById('id:1', 'Acknowledged').note, 'absent');
 assert.equal(sectionView.get(ackRow, 'Acknowledged').note, 'absent');
 console.log('Alert Note state tests passed (unknown evidence, shared views/references, generations, mutation, duplicates and 48 alerts).');
 
+function testSessionNoteCache() {
+  let clock = 1000000;
+  const make = () => context.BosunHelperAlertNoteState.createAlertNoteState({
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
+    getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+    getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly,
+    now: () => clock
+  });
+  const source = make(), restored = make();
+  source.update(payload([child(1, []), child(2, [{ Type: 'Note', Message: 'synthetic private message' }]), child(3)]),
+    { sourceVersion: 1, markerGeneration: 1, observedAt: clock });
+  const cache = source.exportCache();
+  assert.equal(cache.version, 1); assert.equal(cache.observedAt, clock);
+  assert.equal(cache.entries.length, 2); assert.equal(cache.truncated, true);
+  assert.equal(JSON.stringify(cache).includes('Message'), false);
+  assert.equal(JSON.stringify(cache).includes('synthetic private message'), false);
+  assert.equal(restored.restoreCache(cache), true);
+  const view = restored.getRestoredSnapshot();
+  assert.equal(view.status, 'unverified'); assert.equal(view.total, 1); assert.equal(view.unknownCount, 1);
+  assert.equal(view.getById('id:1').note, 'unknown'); assert.equal(view.getById('id:1').lastKnownNote, 'absent');
+  assert.equal(view.getById('id:2').lastKnownNote, 'present');
+  assert.equal(restored.getSnapshot(null), null, 'Cache must never become authoritative');
+  assert(Object.isFrozen(view)); assert(Object.isFrozen(view.getById('id:1')));
+  clock += 600000; assert.equal(restored.getRestoredSnapshot(), view);
+  clock++; assert.equal(restored.getRestoredSnapshot(), null); assert.equal(view.isCurrent(), false);
+  assert.equal(restored.restoreCache(cache), false, 'SavedAt must not renew observation TTL');
+  clock = 1000000;
+  for (const invalid of [{ ...cache, observedAt: clock + 1 }, { ...cache, observedAt: '1000000' },
+    { ...cache, version: 2 }, { ...cache, entries: [['c:weak subject', 'absent', 'warning']] },
+    { ...cache, entries: [['id:1', 'unknown', 'warning']] }, { ...cache, entries: [['id:1', 'absent', 'bad']] },
+    { ...cache, entries: [['id:1', 'absent', 'warning'], ['id:1', 'present', 'critical']] },
+    { ...cache, entries: Array(2001).fill(['id:1', 'absent', 'warning']) }]) {
+    assert.equal(make().restoreCache(invalid), false);
+  }
+  assert.equal(restored.restoreCache(cache), true);
+  const old = restored.getRestoredSnapshot();
+  const current = payload([child(1, [{ Type: 'Note' }])]);
+  restored.update(current, { sourceVersion: 2, markerGeneration: 2 });
+  assert.equal(old.isCurrent(), false); assert.equal(restored.getRestoredSnapshot(), null);
+  assert.equal(restored.restoreCache(cache), false, 'Late restore must not replace live evidence');
+  restored.clear(); assert.equal(restored.restoreCache(cache), true);
+  restored.clear(); assert.equal(restored.getRestoredSnapshot(), null);
+  source.update(payload(Array.from({ length: 2100 }, (_, i) => child(i + 1, i < 2000 ? [{ Type: 'Note' }] : []))));
+  const bounded = source.exportCache(); assert.equal(bounded.entries.length, 2000); assert.equal(bounded.truncated, true);
+  assert.equal(bounded.entries.filter(row => row[1] === 'absent').length, 100, 'Known violations must have cache priority');
+  console.log('Session Note codec passed (bounded strong identity, TTL/clock, unknown restore, priority, stale restore and cleanup).');
+}
+testSessionNoteCache();
+
 async function testSharedConsumers() {
   for (const name of ['snapshot-state', 'snapshot-index', 'new-alert-tracker']) {
     vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/' + name + '.js'), 'utf8'), context);
@@ -160,4 +209,24 @@ async function testNewerCrossTabDetection() {
   tracker.destroy(); notes.clear();
   console.log('Shared Note cross-tab chronology passed (later detection survives older local snapshot).');
 }
-testSharedConsumers().then(testNewerCrossTabDetection).catch(error => { console.error(error); process.exitCode = 1; });
+async function testCachedFallbackUnion() {
+  const notes = context.BosunHelperAlertNoteState.createAlertNoteState({ now: () => 1000000 });
+  assert.equal(notes.restoreCache({ version: 1, observedAt: 1000000, truncated: false,
+    entries: [['id:1', 'absent', 'warning'], ['id:2', 'present', 'critical']] }), true);
+  let last, writes = 0;
+  const tracker = context.BosunHelperNewAlertTracker.createNewAlertTracker({
+    getStorage: () => ({ get(keys, callback) { callback({ [keys[0]]: { version: 1,
+      alerts: [{ id: 'id:1', severity: 'warning', detectedAt: 900000 },
+        { id: 'id:2', severity: 'critical', detectedAt: 1000001 },
+        { id: 'id:3', severity: 'normal', detectedAt: 1000001 }] } }); },
+    set(_value, callback) { writes++; callback?.(); } }), getLastError: () => null, storageChanges: null,
+    getNoteSnapshot: () => null, getRestoredNoteSnapshot: notes.getRestoredSnapshot, onChange: value => { last = value; }
+  });
+  await tracker.start();
+  assert.equal(last.status, 'unverified'); assert.equal(last.total, 3, 'Session cache hid known awaiting alerts from another tab');
+  assert.equal(last.counts.warning, 1); assert.equal(last.counts.critical, 1); assert.equal(last.counts.normal, 1);
+  assert.equal(writes, 0, 'Unverified restoration must remain read-only');
+  tracker.destroy(); notes.clear();
+  console.log('Session/legacy union passed (no duplicate counts, newer detections, recovered status and zero writes).');
+}
+testSharedConsumers().then(testNewerCrossTabDetection).then(testCachedFallbackUnion).catch(error => { console.error(error); process.exitCode = 1; });

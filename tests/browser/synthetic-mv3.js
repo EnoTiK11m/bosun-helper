@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { CdpClient } = require('./harness/cdp-client');
 const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extension');
 const { safetyTrace, checkTrace } = require('../alert-notes-test');
+const { cacheMaps } = require('../snapshot-state-test');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function bosunModel() {
@@ -197,6 +198,26 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const trackerKey = 'bosunNewAlertsAwaitingNoteV1:https://' + CONFIG.bosunHosts[0];
     assert.equal(await value(slowStorage.client, `chrome.storage.local.get(${JSON.stringify(trackerKey)}).then(data=>Object.keys(data).length)`), 0,
       'Read-only prime presentation must not publish tracker state');
+    const cachedAt = Date.now();
+    const cachedMaps = Object.fromEntries(cacheMaps.map(name => [name, []]));
+    cachedMaps.groupCountBySubject = [['synthetic group', 1]];
+    cachedMaps.groupHasOldNoNoteBySubject = [['synthetic group', true]];
+    cachedMaps.groupHasAnyNoteBySubject = [['synthetic group', true]];
+    const cachedNote = { version: 2, savedAt: cachedAt, maps: cachedMaps,
+      noteState: { version: 1, observedAt: cachedAt, truncated: false, entries: [['id:123', 'absent', 'warning']] } };
+    await value(slow.client, `sessionStorage.setItem('bosunAlertMarkerCacheV1', ${JSON.stringify(JSON.stringify(cachedNote))})`);
+    slow.alertsRequests = 0; slow.alertsReceivedAt = 0;
+    const reloaded = slow.client.once('Page.loadEventFired'); await slow.client.send('Page.reload'); await reloaded;
+    await isolated(slow, slowId);
+    await waitFor(() => value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
+      'native F5 restored warning before the delayed response');
+    assert.equal(slow.alertsReceivedAt, 0, 'Restored display must precede the fresh HTTP response');
+    assert.ok((await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent')).includes('состояние не проверено'));
+    assert.equal(await value(slow.client, 'document.querySelectorAll(".bosun-has-note-icon").length'), 0);
+    await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && !document.querySelector("[data-note-freshness=unverified]")'),
+      'native F5 fresh prime must replace the provisional cache');
+    assert.equal(slow.alertsRequests, 1, 'F5 cache restoration must not add polling');
+    assert.deepEqual(slow.errors, []);
     const unknownPayload = JSON.parse(JSON.stringify(slowPayload)); delete unknownPayload.Groups.NeedAck[0].Children[0].State.Actions;
     const unknown = await createPage(`https://${CONFIG.bosunHosts[0]}/?unknown-note=1`, true, { payload: unknownPayload });
     await isolated(unknown, slowId);

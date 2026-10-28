@@ -63,7 +63,7 @@ module.exports = async function runSnapshotStateAssertions({ client, contentSour
   assert.deepStrictEqual(result.states, [[0, 0], [0, 1], [0, 2], [1, 3], [1, 3], [1, 4], [2, 5]]);
   assert.strictEqual(result.references, 24);
   for (const name of ['identity', 'firstNote', 'repeated', 'payloadReference', 'follower', 'ordinaryHide', 'ambiguous', 'clear']) assert.strictEqual(result[name], true, name);
-  assert.deepStrictEqual(result.restored, { restored: true, note: true, warning: false });
+  assert.deepStrictEqual(result.restored, { restored: false, note: false, warning: false }, 'Late cache must not overwrite the fresh Note view');
   assert.deepStrictEqual(result.hides, [true, true]);
   assert.strictEqual(result.query, '', 'Unproven editor/group identity must not expose a Grafana action');
   return result;

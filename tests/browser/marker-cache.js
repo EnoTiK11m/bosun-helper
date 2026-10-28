@@ -87,13 +87,13 @@ module.exports = async function runMarkerCacheAssertions({ client, contentSource
     assert.deepStrictEqual(result.savedKeys, cacheMaps);
     assert.strictEqual(result.freshContainer, true);
     assert.strictEqual(result.ownerReferences, true);
-    assert.deepStrictEqual(result.restore, { restored: true, note: true, warning: false });
+    assert.deepStrictEqual(result.restore, { restored: true, note: false, warning: false }, 'Legacy positive Note is not current evidence');
     assert.strictEqual(result.cacheTimers, 1, result.transition + ': duplicate delayed persistence');
-    assert.deepStrictEqual(result.savedNote, [['cached-alert', true], ['late-result', true]], result.transition + ': cleanup must flush current data before clearing indexes');
+    assert.deepStrictEqual(result.savedNote, [['cached-alert', false], ['late-result', true]], result.transition + ': cleanup must flush current data before clearing indexes');
     assert.strictEqual(result.pendingAfterTransition, 0, result.transition + ': cleanup changed pending timers');
     assert.strictEqual(result.sameReference, true, 'Cache must preserve map ownership and references');
     assert.strictEqual(result.repeatedHideIsInert, true);
     assert.strictEqual(result.resumed, true);
-    assert.deepStrictEqual(result.startupRestore, { ready: true, note: true }, result.transition + ': new document must restore session cache during init');
+    assert.deepStrictEqual(result.startupRestore, { ready: true, note: false }, result.transition + ': startup must not confirm a cached positive Note');
   }
 };

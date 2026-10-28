@@ -224,6 +224,8 @@
   let toolbarStatusTimer = null;
   let newAlertNoticeCounts = { warning: 0, critical: 0, unknown: 0 };
   let newAlertNoticeStatus = 'loading';
+  let alertMarkersFromCache = false;
+  let alertMarkerCacheObservedAt = 0;
   const alertPayloadReceiptTimes = new WeakMap();
   let newAlertTrackerMutationAllowed = true;
   const groupIdentityApi = globalThis.BosunHelperGroupIdentity || null;
@@ -297,6 +299,7 @@
   }
   const newAlertTrackerApi = globalThis.BosunHelperNewAlertTracker?.createNewAlertTracker?.({
     getNoteSnapshot: payload => getAlertNoteSnapshot(payload),
+    getRestoredNoteSnapshot: () => alertNoteStateApi?.getRestoredSnapshot(),
     storageKey: `${NEW_ALERT_TRACKER_STORAGE_KEY}:${window.location.origin}`,
     getStorage: () => getChromeLocalStorage(),
     getLastError: () => getChromeStorageLastError(),
@@ -599,9 +602,19 @@
 
   const alertMarkerCacheApi = globalThis.BosunHelperAlertMarkerCache.createAlertMarkerCache({
     window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, reportDiagnostics,
-    onRestored: () => {
+    canRestore: () => !getAlertNoteSnapshot(),
+    getNoteCache: () => {
+      const view = getAlertNoteSnapshot();
+      if (!view) return null;
+      // Отложенная запись после TTL не должна выдавать старое серверное наблюдение за свежий кеш прежнего формата.
+      return alertNoteStateApi.exportCache() || { version: 1, observedAt: view.observedAt, truncated: true, entries: [] };
+    },
+    restoreNoteCache: cache => alertNoteStateApi?.restoreCache(cache) === true,
+    onRestored: ({ hasNoteState, observedAt } = {}) => {
       snapshotState.alertDataIndexReady = true;
-      alertNoteStateApi?.clear();
+      alertMarkersFromCache = true;
+      alertMarkerCacheObservedAt = observedAt;
+      if (!hasNoteState) alertNoteStateApi?.clear();
       newAlertTrackerApi?.refreshPresentation?.();
     }
   });
@@ -951,6 +964,7 @@
   }
 
   function clearAlertDerivedState() {
+    alertMarkerCacheApi.flushPending();
     invalidatePrimePresentation();
     alertNoteStateApi?.clear();
     snapshotState.alertsPayloadApplyVersion += 1;
@@ -961,8 +975,8 @@
     snapshotState.latestAlertsTrackerOwner = false;
     try { primedAlertsPayload?.controller?.abort?.(); } catch (_) {}
     primedAlertsPayload = null;
-    alertMarkerCacheApi.flushPending();
     rebuildAlertDataIndex({ Groups: {} });
+    alertNoteStateApi?.clear();
     singleAlertAgeApi?.clear?.();
     clearOwnedClass(PRIORITY_ROW_CLASS);
     snapshotState.alertDataIndexReady = false;
@@ -2160,12 +2174,23 @@
   }
 
   function rebuildAlertDataIndex(payload, options = {}) {
-    return snapshotIndexApi.rebuildAlertDataIndex(payload, options, {
+    const result = snapshotIndexApi.rebuildAlertDataIndex(payload, options, {
       snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils, alertNoteStateApi,
       requireNoteState: true,
       buildChildMarkerKeyFromData, buildGroupMarkerKeyFromData, hasStrongChildMarkerIdentityFromData,
       isFeatureEnabled, getSettingsSnapshot: () => settingsSnapshot, rebuildGrafanaQueryIndex, Map, Set
     });
+    alertMarkersFromCache = false;
+    return result;
+  }
+
+  function updateNoteMarkerFreshness(icon, label) {
+    const text = label + (alertMarkersFromCache ? ' — кеш, состояние не проверено' : '');
+    if (icon.title !== text) icon.title = text;
+    if (icon.getAttribute('aria-label') !== text) icon.setAttribute('aria-label', text);
+    if (alertMarkersFromCache) {
+      if (icon.getAttribute('data-note-freshness') !== 'unverified') icon.setAttribute('data-note-freshness', 'unverified');
+    } else if (icon.hasAttribute('data-note-freshness')) icon.removeAttribute('data-note-freshness');
   }
 
   function ensureStateIcon(title, type) {
@@ -2189,6 +2214,8 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
+      updateNoteMarkerFreshness(title.querySelector(warnSelector), OLD_NO_NOTE_MINUTES > 0
+        ? `Старше ${OLD_NO_NOTE_MINUTES} мин. и без Note` : 'Нет активного Note');
       return;
     }
 
@@ -2202,6 +2229,7 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
+      updateNoteMarkerFreshness(title.querySelector(noteSelector), 'Есть активный Note');
       return;
     }
 
@@ -2253,6 +2281,8 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
+      updateNoteMarkerFreshness(title.querySelector(warnSelector), OLD_NO_NOTE_MINUTES > 0
+        ? `Есть алерты старше ${OLD_NO_NOTE_MINUTES} мин. без Note` : 'Есть алерты без активного Note');
       return;
     }
 
@@ -2266,6 +2296,7 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
+      updateNoteMarkerFreshness(title.querySelector(noteSelector), 'Есть алерты с активным Note');
       return;
     }
 
@@ -2525,7 +2556,8 @@
   }
 
   function applyNeedsAckMarkersFromData(options = {}) {
-    const preserveExistingOnNone = options.preserveExistingOnNone === true;
+    const expired = expireRestoredNoteMarkers();
+    const preserveExistingOnNone = !expired && options.preserveExistingOnNone === true;
 
     const childPanels = getChildAlertPanels();
     const domIdCounts = new Map();
@@ -2550,6 +2582,18 @@
       }
     }
     applyPriorityMarkers();
+  }
+
+  function expireRestoredNoteMarkers() {
+    if (!alertMarkersFromCache || (Date.now() >= alertMarkerCacheObservedAt &&
+      Date.now() - alertMarkerCacheObservedAt <= 10 * 60 * 1000)) return false;
+    alertMarkersFromCache = false;
+    for (const map of Object.values(getAlertMarkerCacheMaps())) map.clear();
+    snapshotState.alertDataIndexReady = false;
+    alertNoteStateApi?.clear();
+    getNeedsAckRoot()?.querySelectorAll(`.${OLD_NO_NOTE_ICON_CLASS}, .${HAS_NOTE_ICON_CLASS}`).forEach(icon => icon.remove());
+    newAlertTrackerApi?.refreshPresentation?.();
+    return true;
   }
 
   function repaintNeedsAckMarkersFast() {
@@ -2908,6 +2952,7 @@
     window.addEventListener('pageshow', (event) => {
       if (event?.persisted !== true || startupLifecycle.destroyed) return;
       startupLifecycle.suspended = false;
+      expireRestoredNoteMarkers();
       finishStartupIfActive();
       scheduleStartupFollowup();
     });

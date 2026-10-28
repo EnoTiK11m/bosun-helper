@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  function createAlertMarkerCache({ window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, onRestored, reportDiagnostics }) {
+  function createAlertMarkerCache({ window, Date, setTimeout, clearTimeout, getAlertMarkerCacheMaps, onRestored, reportDiagnostics,
+    getNoteCache, restoreNoteCache, canRestore = () => true }) {
   const ALERT_MARKER_CACHE_SESSION_KEY = 'bosunAlertMarkerCacheV1';
   const ALERT_MARKER_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
   const ALERT_MARKER_CACHE_MAX_ENTRIES_PER_MAP = 2000;
@@ -35,7 +36,8 @@
       for (const [name, map] of Object.entries(getAlertMarkerCacheMaps())) {
         maps[name] = serializeAlertMarkerMap(map);
       }
-      const serializedMaps = JSON.stringify(maps);
+      const noteState = getNoteCache?.() || null;
+      const serializedMaps = JSON.stringify(noteState ? { maps, entries: noteState.entries, truncated: noteState.truncated } : maps);
       if (
         serializedMaps === lastAlertMarkerCacheSerializedMaps &&
         Date.now() - lastAlertMarkerCacheSavedAt < ALERT_MARKER_CACHE_MAX_UNCHANGED_AGE_MS
@@ -44,7 +46,8 @@
       window.sessionStorage.setItem(ALERT_MARKER_CACHE_SESSION_KEY, JSON.stringify({
         version: ALERT_MARKER_CACHE_SCHEMA_VERSION,
         savedAt,
-        maps
+        maps,
+        ...(noteState ? { noteState } : {})
       }));
       lastAlertMarkerCacheSerializedMaps = serializedMaps;
       lastAlertMarkerCacheSavedAt = savedAt;
@@ -65,6 +68,7 @@
 
   function restoreAlertMarkerCacheFromSession() {
     try {
+      if (!canRestore()) return false;
       const raw = window.sessionStorage.getItem(ALERT_MARKER_CACHE_SESSION_KEY);
       if (!raw) return false;
       if (raw.length > ALERT_MARKER_CACHE_MAX_RAW_LENGTH) {
@@ -113,13 +117,25 @@
         }
         restoredMaps.set(name, restoredMap);
       }
+      for (const name of Object.keys(cacheMaps)) {
+        // Восстановленный положительный Note не подтверждает текущую обработку или право скрыть алерт.
+        if (restoreNoteCache && /^(?:childHasNote|childHasUserComment|groupHasAnyNote|groupHasAnyUserComment)/.test(name)) {
+          for (const key of restoredMaps.get(name).keys()) restoredMaps.get(name).set(key, false);
+        }
+      }
+      const hasNoteState = Object.prototype.hasOwnProperty.call(cached, 'noteState');
+      if (restoreNoteCache && hasNoteState && !restoreNoteCache(cached.noteState)) {
+        window.sessionStorage.removeItem(ALERT_MARKER_CACHE_SESSION_KEY);
+        return false;
+      }
       for (const [name, map] of Object.entries(cacheMaps)) {
         map.clear();
         for (const [key, value] of restoredMaps.get(name)) map.set(key, value);
       }
-      lastAlertMarkerCacheSerializedMaps = JSON.stringify(cached.maps);
+      lastAlertMarkerCacheSerializedMaps = JSON.stringify(cached.noteState
+        ? { maps: cached.maps, entries: cached.noteState.entries, truncated: cached.noteState.truncated } : cached.maps);
       lastAlertMarkerCacheSavedAt = Number(cached.savedAt);
-      onRestored();
+      onRestored({ hasNoteState, observedAt: cached.noteState?.observedAt ?? Number(cached.savedAt) });
       return true;
     } catch (err) {
       try {
