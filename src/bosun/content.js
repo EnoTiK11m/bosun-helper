@@ -1519,7 +1519,7 @@
       if (name === 'visualNewAlertNotifications') {
         visualTrackerLifecycleGeneration += 1;
         newAlertTrackerApi?.destroy?.();
-        clearOwnedElements(`#${NEW_ALERT_NOTICE_ID}`);
+        clearOwnedElements(`#${NEW_ALERT_NOTICE_ID}, #${NEW_ALERT_NOTICE_ID}-data-status`);
       }
       if (name === 'autoRefresh') {
         activityApi?.destroy?.();

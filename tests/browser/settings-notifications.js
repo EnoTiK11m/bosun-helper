@@ -15,6 +15,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
       '<div class="bosun-user-comment-hidden"></div>' +
       '<div class="bosun-acknowledged-collapsed"></div>' +
       '<div id="bosun-new-alerts-notice"></div>' +
+      '<div id="bosun-new-alerts-notice-data-status"></div>' +
       '<div class="bosun-sound-alerts-wrap"></div>' +
       '<div class="bosun-auto-refresh-group"></div>' +
       '<div class="bosun-action-templates"></div>';
@@ -47,7 +48,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
       noComment: document.querySelectorAll('.bosun-user-comment-hidden').length,
       acknowledged: document.querySelectorAll('.bosun-acknowledged-collapsed').length,
       sound: document.querySelectorAll('.bosun-sound-alerts-wrap').length,
-      visual: document.querySelectorAll('#bosun-new-alerts-notice').length,
+      visual: document.querySelectorAll('#bosun-new-alerts-notice, #bosun-new-alerts-notice-data-status').length,
       autoRefresh: document.querySelectorAll('.bosun-auto-refresh-group').length,
       actionTemplates: document.querySelectorAll('.bosun-action-templates').length,
       checkboxStyleDisabled: document.body.classList.contains('bosun-checkbox-improvements-disabled')

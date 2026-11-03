@@ -66,6 +66,16 @@ module.exports = async function runToolbarAssertions({ client, contentSource }) 
       const notice = doc.getElementById('bosun-new-alerts-notice');
       const noticeState = { text: notice.textContent, role: notice.getAttribute('role'),
         live: notice.getAttribute('aria-live'), critical: notice.classList.contains('is-critical') };
+      const dataStatus = doc.getElementById('bosun-new-alerts-notice-data-status');
+      const separateStatus = dataStatus.parentElement === bar && !notice.contains(dataStatus)
+        && dataStatus.getAttribute('role') === 'status' && dataStatus.hidden && dataStatus.textContent === '';
+      dataStatus.remove(); hooks.ensureToggleExists(); hooks.ensureToggleExists();
+      const statusRecreatedOnce = doc.querySelectorAll('#bosun-new-alerts-notice-data-status').length === 1;
+      hooks.setFeature('visualNewAlertNotifications', false);
+      const noticeDisabled = !doc.querySelector('#bosun-new-alerts-notice, #bosun-new-alerts-notice-data-status');
+      hooks.setFeature('visualNewAlertNotifications', true); hooks.ensureToggleExists();
+      const noticeRestoredOnce = doc.querySelectorAll('#bosun-new-alerts-notice').length === 1
+        && doc.querySelectorAll('#bosun-new-alerts-notice-data-status').length === 1;
       statusReporter('settings warning', 'warn', 'details');
       const status = doc.getElementById('bosun-top-controls-status');
       const aria = { label: status.getAttribute('aria-label'), role: status.getAttribute('role'),
@@ -97,7 +107,8 @@ module.exports = async function runToolbarAssertions({ client, contentSource }) 
       hooks.disconnectTopBarMountObserver();
       return { inert, waitingObservers, lateMount, idempotent, initialPressed, afterFirstClick, afterSecondClick,
         prevented: click.defaultPrevented, bubbled, soundAfterClick, disabledRemoved, soundRestored,
-        focusPreserved, savedIdle, noticeState, aria, guarded, cleared, minimumTtl: stale.delay,
+        focusPreserved, savedIdle, noticeState, separateStatus, statusRecreatedOnce, noticeDisabled, noticeRestoredOnce,
+        aria, guarded, cleared, minimumTtl: stale.delay,
         routeRemoved, returnMounted, cancelledMount, observations, settingsMounts,
         finalBars: doc.querySelectorAll('#bosun-top-controls-bar').length, dom };
     } finally { frame.remove(); }
@@ -116,6 +127,7 @@ module.exports = async function runToolbarAssertions({ client, contentSource }) 
   assert.strictEqual(result.focusPreserved, true);
   assert.strictEqual(result.savedIdle, 137);
   assert.deepStrictEqual(result.noticeState, { text: 'Новые алерты: Warn: 2, Crit: 3, Unk: 4', role: 'status', live: 'polite', critical: true });
+  for (const key of ['separateStatus', 'statusRecreatedOnce', 'noticeDisabled', 'noticeRestoredOnce']) assert.equal(result[key], true, key);
   assert.deepStrictEqual(result.aria, { label: 'settings warning. Подробности: details', role: 'status', live: 'polite', tabIndex: 0, warning: true });
   assert.deepStrictEqual(result.guarded, { source: 'new', text: 'sticky', timer: null, oldTimerRemoved: true });
   assert.strictEqual(result.cleared, true);

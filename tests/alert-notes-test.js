@@ -69,19 +69,32 @@ async function safetyTrace(createTracker, severity, createToolbar) {
   await many.tracker.reconcile(payload(rows.slice().reverse())); const large = many.snapshots.at(-1); many.tracker.destroy();
 
   const notice = { textContent: '', hidden: true, classList: { toggle() {} } };
+  const dataStatus = { textContent: '', hidden: true };
   const viewState = { newAlertNoticeCounts: { normal: 2 }, newAlertNoticeStatus: 'observed' };
   const view = createToolbar({ state: viewState,
-    document: { getElementById: () => notice }, NEW_ALERT_NOTICE_ID: 'notice', isFeatureEnabled: () => true });
+    document: { getElementById: id => id === 'notice' ? notice : dataStatus }, NEW_ALERT_NOTICE_ID: 'notice', isFeatureEnabled: () => true });
   view.updateNewAlertNotice();
   const normalNotice = { text: notice.textContent, hidden: notice.hidden };
   viewState.newAlertNoticeCounts = {};
   viewState.newAlertNoticeStatus = 'incomplete';
   view.updateNewAlertNotice();
-  const incompleteNotice = { text: notice.textContent, hidden: notice.hidden };
+  const incompleteNotice = { text: notice.textContent, hidden: notice.hidden, status: dataStatus.textContent, statusHidden: dataStatus.hidden };
   viewState.newAlertNoticeStatus = 'unverified';
   view.updateNewAlertNotice();
+  const unverifiedNotice = { text: notice.textContent, hidden: notice.hidden, status: dataStatus.textContent };
+  viewState.newAlertNoticeCounts = { warning: 1, critical: 2, unknown: 3, normal: 4 };
+  const statuses = [];
+  for (const status of ['observed', 'incomplete', 'unverified', 'loading', 'error', 'observed']) {
+    viewState.newAlertNoticeStatus = status;
+    view.updateNewAlertNotice();
+    statuses.push({ text: notice.textContent, hidden: notice.hidden, status: dataStatus.textContent, statusHidden: dataStatus.hidden });
+  }
+  viewState.newAlertNoticeCounts = {};
+  viewState.newAlertNoticeStatus = 'observed';
+  view.updateNewAlertNotice();
+  const emptyNotice = { text: notice.textContent, hidden: notice.hidden, status: dataStatus.textContent, statusHidden: dataStatus.hidden };
   return { partial, ambiguousTotal, afterRace, recovery, unchangedWrites, afterNote, explicitEmpty, large,
-    normalNotice, incompleteNotice, unverifiedNotice: { text: notice.textContent, hidden: notice.hidden } };
+    normalNotice, incompleteNotice, unverifiedNotice, statuses, emptyNotice };
 }
 
 function checkTrace(result) {
@@ -96,8 +109,16 @@ function checkTrace(result) {
   assert.equal(result.large.total, 32); assert.equal(result.large.counts.normal, 16); assert.equal(result.large.counts.warning, 16);
   assert.equal(result.normalNotice.hidden, false); assert.ok(result.normalNotice.text.includes('OK: 2'));
   assert.ok(!result.normalNotice.text.includes('Unk'));
-  assert.equal(result.incompleteNotice.hidden, false); assert.ok(result.incompleteNotice.text.includes('данные неполные'));
-  assert.equal(result.unverifiedNotice.hidden, false); assert.ok(result.unverifiedNotice.text.includes('не проверено'));
+  assert.equal(result.incompleteNotice.hidden, true); assert.equal(result.incompleteNotice.text, '');
+  assert.equal(result.incompleteNotice.statusHidden, false); assert.ok(result.incompleteNotice.status.includes('данные неполные'));
+  assert.equal(result.unverifiedNotice.hidden, true); assert.ok(result.unverifiedNotice.status.includes('не проверено'));
+  for (const row of result.statuses) {
+    assert.equal(row.text, 'Новые алерты: Warn: 1, Crit: 2, Unk: 3, OK: 4');
+    assert.equal(row.hidden, false);
+  }
+  assert.deepEqual(result.statuses.map(row => row.statusHidden), [true, false, false, false, false, true]);
+  assert.ok(result.statuses[4].status.includes('ошибка обновления'));
+  assert.deepEqual(result.emptyNotice, { text: '', hidden: true, status: '', statusHidden: true });
 }
 
 async function main() {

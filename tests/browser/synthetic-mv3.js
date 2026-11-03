@@ -219,16 +219,17 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(() => value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
       'native F5 restored warning before the delayed response');
     assert.equal(slow.alertsReceivedAt, 0, 'Restored display must precede the fresh HTTP response');
-    assert.ok((await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent')).includes('состояние не проверено'));
+    assert.equal(await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1');
+    assert.ok((await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent')).includes('состояние не проверено'));
     assert.equal(await value(slow.client, 'document.querySelectorAll(".bosun-has-note-icon").length'), 0);
-    await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && !document.querySelector("[data-note-freshness=unverified]")'),
+    await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true && !document.querySelector("[data-note-freshness=unverified]")'),
       'native F5 fresh prime must replace the provisional cache');
     assert.equal(slow.alertsRequests, 1, 'F5 cache restoration must not add polling');
     assert.deepEqual(slow.errors, []);
     const unknownPayload = JSON.parse(JSON.stringify(slowPayload)); delete unknownPayload.Groups.NeedAck[0].Children[0].State.Actions;
     const unknown = await createPage(`https://${CONFIG.bosunHosts[0]}/?unknown-note=1`, true, { payload: unknownPayload });
     await isolated(unknown, slowId);
-    await waitFor(() => value(unknown.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("данные неполные")'),
+    await waitFor(() => value(unknown.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("данные неполные")'),
       'Native unknown Note must not display all processed');
     assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-has-note-icon"))'), false);
     assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon"))'), true);
@@ -269,7 +270,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const rejectedOrigin = await value(ledgerStorage.client, 'chrome.runtime.sendMessage({protocol:"bosun-note-ledger-v1",operation:"read"})');
     assert.equal(rejectedOrigin.ok, false, 'An extension page must not impersonate a Bosun sender');
     await waitFor(async () => ledgerReader.alertsReceivedAt !== null && await value(ledgerReader.client,
-      'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'fresh ledger reader before navigation');
+      'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'), 'fresh ledger reader before navigation');
     const nativeDocument = await value(ledgerReader.client, '__bosunMv3Probe.id', ledgerContext);
     const nativeListeners = await value(ledgerReader.client, '__bosunMv3Probe.listeners()', ledgerContext);
     const history = await ledgerReader.client.send('Page.getNavigationHistory');
@@ -287,14 +288,14 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     }
     const ledgerPeer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-peer=1`, true, { payload: slowPayload });
     await isolated(ledgerPeer, ledgerId);
-    await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'peer snapshot before failure');
+    await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'), 'peer snapshot before failure');
     ledgerReader.failAlerts = true; ledgerPeer.failAlerts = true;
     await ledgerReader.client.send('Page.bringToFront');
     // После BFCache допускаем штатные lease 12s, poll 4s и retries; частоту запросов не меняем.
     try {
-      await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("ошибка обновления")'),
+      await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("ошибка обновления")'),
         'a real failed poll must invalidate Note freshness without new polling', 20000);
-      await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("ошибка обновления")'),
+      await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("ошибка обновления")'),
         'native BroadcastChannel must invalidate follower freshness', 20000);
     } catch (error) {
       throw Error(error.message + JSON.stringify({ requests: ledgerReader.alertsRequests, failed: ledgerReader.failedAlerts || 0,
@@ -303,12 +304,15 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.ok(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'));
     assert.ok((ledgerReader.failedAlerts || 0) + (ledgerPeer.failedAlerts || 0) >= 3, 'Freshness must follow the real failed retry sequence');
     assert.ok(!ledgerReader.failedAlerts || !ledgerPeer.failedAlerts, 'The follower must learn the failure without its own failed polling');
+    for (const tab of [ledgerReader, ledgerPeer]) {
+      assert.equal(await value(tab.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1');
+    }
     ledgerReader.failAlerts = false; ledgerPeer.failAlerts = false;
-    await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'),
+    await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
       'a new successful receipt must restore observed status');
     assert.equal(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'), false);
     await ledgerPeer.client.send('Page.bringToFront');
-    await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'peer recovery when visible');
+    await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'), 'peer recovery when visible');
     assert.deepEqual(ledgerPeer.errors, []); await closePage(ledgerPeer);
     const markerRows = Array.from({ length: 48 }, (_, i) => ({ Subject: 'same synthetic name',
       AlertKey: 'synthetic.native{node=n' + i + '}', State: { Id: i + 1, CurrentStatus: 'warning', Actions: i === 47 ? [] : [{ Type: 'Note' }] } }));

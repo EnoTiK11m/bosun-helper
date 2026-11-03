@@ -48,6 +48,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       for (let i = 0; i < 12; i++) await Promise.resolve();
       const payload = { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: rows }], Acknowledged: [] } };
       const facts = () => ({ notice: doc.querySelector('#bosun-new-alerts-notice')?.textContent,
+        dataStatus: doc.querySelector('#bosun-new-alerts-notice-data-status')?.textContent,
         warning: doc.querySelectorAll('.bosun-old-no-note-icon:not(.bosun-parent-marker)').length,
         note: doc.querySelectorAll('.bosun-has-note-icon:not(.bosun-parent-marker)').length });
       hooks.applyAlertsPayload(payload, { source: 'follower' });
@@ -71,9 +72,9 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
   assert.equal(result.writes, 0); assert.equal(result.requests, 0);
   for (const facts of [result.firstFacts, result.secondFacts]) {
     assert.equal(facts.warning, 32); assert.equal(facts.note, 16);
-    assert.ok(facts.notice.includes('Warn: 16')); assert.ok(facts.notice.includes('данные неполные'));
+    assert.equal(facts.notice, 'Новые алерты: Warn: 16'); assert.ok(facts.dataStatus.includes('данные неполные'));
   }
-  assert.ok(result.partial.notice.includes('данные неполные'));
+  assert.ok(result.partial.dataStatus.includes('данные неполные'));
   assert.equal(result.partial.warning, 48); assert.equal(result.partial.note, 0);
   for (const key of ['references', 'stableRecord', 'stale', 'cleared']) assert.equal(result[key], true, key);
   assert.equal(result.partialComplete, false);

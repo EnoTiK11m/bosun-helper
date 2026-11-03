@@ -68,10 +68,9 @@
     if (normal > 0) visibleCounts.push(`OK: ${normal}`);
     const incomplete = state.newAlertNoticeStatus === 'incomplete';
     const unverified = ['loading', 'unverified'].includes(state.newAlertNoticeStatus);
-    const suffix = state.newAlertNoticeStatus === 'error' ? ' — ошибка обновления, состояние не проверено'
-      : incomplete ? ' — данные неполные' : unverified ? ' — состояние не проверено' : '';
-    const nextText = total ? `Новые алерты: ${visibleCounts.join(', ')}${suffix}`
-      : suffix ? `Алерты без Note${suffix}` : '';
+    const statusText = state.newAlertNoticeStatus === 'error' ? 'Алерты без Note: ошибка обновления, состояние не проверено'
+      : incomplete ? 'Алерты без Note: данные неполные' : unverified ? 'Алерты без Note: состояние не проверено' : '';
+    const nextText = total ? `Новые алерты: ${visibleCounts.join(', ')}` : '';
     if (notice.textContent !== nextText) notice.textContent = nextText;
     notice.hidden = !nextText;
     const severityClass = critical > 0
@@ -79,6 +78,20 @@
       : (warning > 0 ? 'is-warning' : (unknown > 0 ? 'is-unknown' : ''));
     for (const className of ['is-critical', 'is-warning', 'is-unknown']) {
       notice.classList.toggle(className, className === severityClass);
+    }
+    let dataStatus = document.getElementById(`${NEW_ALERT_NOTICE_ID}-data-status`);
+    if (!dataStatus && notice.parentElement) {
+      dataStatus = document.createElement('div');
+      dataStatus.id = `${NEW_ALERT_NOTICE_ID}-data-status`;
+      dataStatus.className = 'bosun-note-data-status';
+      dataStatus.setAttribute('role', 'status');
+      dataStatus.setAttribute('aria-live', 'polite');
+      dataStatus.setAttribute('aria-atomic', 'true');
+      notice.parentElement.appendChild(dataStatus);
+    }
+    if (dataStatus) {
+      if (dataStatus.textContent !== statusText) dataStatus.textContent = statusText;
+      dataStatus.hidden = !statusText;
     }
   }
 

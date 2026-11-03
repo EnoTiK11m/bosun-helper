@@ -520,6 +520,13 @@
         color: #fff;
       }
       #${topBarId} .bosun-new-alerts-notice[hidden] { display: none !important; }
+      #${topBarId} .bosun-note-data-status {
+        width: 100%;
+        margin-top: 4px;
+        color: #71592f;
+        font: 12px/1.4 Arial, sans-serif;
+      }
+      #${topBarId} .bosun-note-data-status[hidden] { display: none !important; }
 
       #${topBarId} .bosun-toolbar-group {
         display: inline-flex;

@@ -49,6 +49,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       win.eval(content); await settle();
       const hooks = win.__BosunHelperBrowserTest;
       const facts = () => ({ notice: win.document.querySelector('#bosun-new-alerts-notice')?.textContent || '',
+        dataStatus: win.document.querySelector('#bosun-new-alerts-notice-data-status')?.textContent || '',
         note: win.document.querySelectorAll('.bosun-has-note-icon').length,
         warning: win.document.querySelectorAll('.bosun-old-no-note-icon:not(.bosun-parent-marker)').length,
         provisional: win.document.querySelectorAll('[data-note-freshness="unverified"]').length,
@@ -119,23 +120,24 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
   assert.equal(result.lateObservedAt, 1000000, 'A delayed writer must not downgrade expired Note metadata to legacy freshness');
   assert.equal(result.before.warning, 2); assert.equal(result.before.note, 0);
   assert.equal(result.before.provisional, 3); assert.equal(result.before.labelsUnverified, true);
-  assert.ok(result.before.notice.includes('Warn: 1')); assert.ok(result.before.notice.includes('состояние не проверено'));
+  assert.equal(result.before.notice, 'Новые алерты: Warn: 1'); assert.ok(result.before.dataStatus.includes('состояние не проверено'));
   assert.deepEqual(result.routeRestored, result.before, 'Route cleanup must release the empty rebuild view before cache restore');
   assert.equal(result.fresh.warning, 1); assert.equal(result.fresh.note, 1); assert.equal(result.fresh.provisional, 0);
   assert.equal(result.fresh.notice, 'Новые алерты: Warn: 1');
   for (const row of [result.expired, result.expiredAtStartup]) {
     assert.equal(row.note, 0); assert.equal(row.warning, 2); assert.equal(row.ready, false);
     assert.equal(row.labelsUnverified, true);
-    assert.ok(row.notice.includes('не проверено'));
+    assert.ok(row.dataStatus.includes('не проверено'));
   }
   assert.equal(result.positiveCleared, true); assert.equal(result.lateRestoreRejected, true); assert.equal(result.identity, true);
   assert.equal(result.beforeFailure.notice, '');
-  assert.ok(result.expired.notice.includes('ошибка'), 'Cache expiry must not clear an outstanding read error');
-  assert.ok(result.afterFailure.notice.includes('ошибка'), 'Failed refresh must not leave a hidden all-processed notice');
+  assert.ok(result.expired.dataStatus.includes('ошибка'), 'Cache expiry must not clear an outstanding read error');
+  assert.equal(result.afterFailure.notice, '');
+  assert.ok(result.afterFailure.dataStatus.includes('ошибка'), 'Failed refresh must not leave a hidden all-processed notice');
   assert.ok(result.afterFailure.provisional > 0, 'Previous Note facts must be visibly unverified after a read error');
   assert.equal(result.recoveredFailure.notice, 'Новые алерты: Warn: 1');
   assert.equal(result.lateResponseIgnored, true); assert.equal(result.oldGenerationIgnored, true);
-  assert.equal(result.resumedLedger.warning, 2); assert.ok(result.resumedLedger.notice.includes('состояние не проверено'));
+  assert.equal(result.resumedLedger.warning, 2); assert.ok(result.resumedLedger.dataStatus.includes('состояние не проверено'));
   assert.equal(result.writes, 0, 'Restored presentation must not publish tracker data');
   console.log('Session Note cache Chromium passed (new document, provisional markers/banner, receipt TTL, fresh override, stale restore and cleanup).');
 };
