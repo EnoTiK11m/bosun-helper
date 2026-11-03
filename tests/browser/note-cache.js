@@ -117,14 +117,15 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
   }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(contentSource)})`);
   assert.equal(result.observedAt, 1000000); assert.equal(result.entries, 2);
   assert.equal(result.lateObservedAt, 1000000, 'A delayed writer must not downgrade expired Note metadata to legacy freshness');
-  assert.equal(result.before.warning, 1); assert.equal(result.before.note, 0);
-  assert.equal(result.before.provisional, 2); assert.equal(result.before.labelsUnverified, true);
+  assert.equal(result.before.warning, 2); assert.equal(result.before.note, 0);
+  assert.equal(result.before.provisional, 3); assert.equal(result.before.labelsUnverified, true);
   assert.ok(result.before.notice.includes('Warn: 1')); assert.ok(result.before.notice.includes('состояние не проверено'));
   assert.deepEqual(result.routeRestored, result.before, 'Route cleanup must release the empty rebuild view before cache restore');
   assert.equal(result.fresh.warning, 1); assert.equal(result.fresh.note, 1); assert.equal(result.fresh.provisional, 0);
   assert.equal(result.fresh.notice, 'Новые алерты: Warn: 1');
   for (const row of [result.expired, result.expiredAtStartup]) {
-    assert.equal(row.note, 0); assert.equal(row.warning, 0); assert.equal(row.ready, false);
+    assert.equal(row.note, 0); assert.equal(row.warning, 2); assert.equal(row.ready, false);
+    assert.equal(row.labelsUnverified, true);
     assert.ok(row.notice.includes('не проверено'));
   }
   assert.equal(result.positiveCleared, true); assert.equal(result.lateRestoreRejected, true); assert.equal(result.identity, true);
@@ -134,7 +135,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
   assert.ok(result.afterFailure.provisional > 0, 'Previous Note facts must be visibly unverified after a read error');
   assert.equal(result.recoveredFailure.notice, 'Новые алерты: Warn: 1');
   assert.equal(result.lateResponseIgnored, true); assert.equal(result.oldGenerationIgnored, true);
-  assert.equal(result.resumedLedger.warning, 1); assert.ok(result.resumedLedger.notice.includes('состояние не проверено'));
+  assert.equal(result.resumedLedger.warning, 2); assert.ok(result.resumedLedger.notice.includes('состояние не проверено'));
   assert.equal(result.writes, 0, 'Restored presentation must not publish tracker data');
   console.log('Session Note cache Chromium passed (new document, provisional markers/banner, receipt TTL, fresh override, stale restore and cleanup).');
 };

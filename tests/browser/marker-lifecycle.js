@@ -175,14 +175,15 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
   const decoratedRepaintRow = { note: 1, priority: 1, accent: true };
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.groupKeyMatches, false);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.childResolvedPriority, true);
-  assert.strictEqual(markerRepaintLifecycle.liveMismatch.groupNoteState, 'note');
+  assert.strictEqual(markerRepaintLifecycle.liveMismatch.groupNoteState, 'warning');
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.headingSame, true);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.headingConnected, true);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.repeatCount, 1);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.subjectComponentEqual, false);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.childIdComponentEqual, true);
-  assert.strictEqual(markerRepaintLifecycle.liveMismatch.rows[0].note, 1);
-  assert.deepStrictEqual(markerRepaintLifecycle.liveMismatch.rows, [decoratedRepaintRow, decoratedRepaintRow],
+  const unverifiedNoteGroup = { note: 0, priority: 1, accent: true };
+  assert.strictEqual(markerRepaintLifecycle.liveMismatch.rows[0].note, 0);
+  assert.deepStrictEqual(markerRepaintLifecycle.liveMismatch.rows, [unverifiedNoteGroup, decoratedRepaintRow],
     'LIVE equivalent: group Subject skew must not strip Priority aggregated from its safely resolved ID child');
   assert.deepStrictEqual(markerRepaintLifecycle.liveSafety, {
     unknownId: 0, restoredId: 1, duplicateDomId: 0, mixedUnresolved: 0, noStableId: 0,
@@ -203,7 +204,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     rows: [decoratedRepaintRow, decoratedRepaintRow], ...nativeCountState
   }, 'Single-alert-age cleanup must preserve group and child Note/Priority decorations');
   assert.deepStrictEqual(markerRepaintLifecycle.groupMismatch, {
-    rows: [decoratedRepaintRow, decoratedRepaintRow], ...nativeCountState
+    rows: [unverifiedNoteGroup, decoratedRepaintRow], ...nativeCountState
   }, 'Group-key mismatch must keep native age while Note and Priority aggregate proven visible children');
   // В последнем снимке Ago намеренно изменён; штатный дочерний текст остаётся старым.
   assert.strictEqual(markerRepaintLifecycle.nativeChildAge, '17m-ago');
@@ -219,7 +220,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     assert.deepStrictEqual(rows, [decoratedRepaintRow, decoratedRepaintRow],
       'Snapshot field changes must preserve Priority/Note for the same safely resolved child ID');
   }
-  assert.deepStrictEqual(markerRepaintLifecycle.collapsedPriority, decoratedRepaintRow);
+  assert.deepStrictEqual(markerRepaintLifecycle.collapsedPriority, unverifiedNoteGroup);
   assert.deepStrictEqual(markerRepaintLifecycle.expandedPriority, decoratedRepaintRow);
   assert.strictEqual(markerRepaintLifecycle.requests, 0);
   assert.strictEqual(priorityRowActions.alertKeyOnlyPriority, true,
@@ -285,6 +286,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
         cases[i]['expanded' + pass] = [state(group.panel), ...Array.from(group.body.children).map(state)];
         cases[i].expandedKeyMatches = hooks.buildGroupMarkerKeyFromDom(group.panel) === hooks.buildGroupMarkerKeyFromData(group.snapshotGroup);
         cases[i].expandedNote = !!group.panel.querySelector(':scope > .panel-heading .bosun-has-note-icon');
+        cases[i].expandedWarning = !!group.panel.querySelector(':scope > .panel-heading .bosun-old-no-note-icon');
       });
       groups.forEach(group => { group.body.hidden = true; });
       hooks.runDomRefreshPass({ preserveExistingOnNone: true });
@@ -328,7 +330,8 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     assert.strictEqual(testCase.expandedKeyMatches, !testCase.skew);
     assert.strictEqual(testCase.hiddenChildDom, true, 'Hiding children without deleting their identity must retain Priority');
     assert.strictEqual(testCase.parentAction, false);
-    assert.strictEqual(testCase.expandedNote, testCase.section === 'NeedAck');
+    assert.strictEqual(testCase.expandedNote, testCase.section === 'NeedAck' && !testCase.skew);
+    assert.strictEqual(testCase.expandedWarning, testCase.section === 'NeedAck' && testCase.skew);
     for (let pass = 0; pass < 2; pass += 1) {
       assert.deepStrictEqual(testCase['expanded' + pass], Array(testCase.size + 1).fill(true));
       assert.strictEqual(testCase['collapsed' + pass], provableWhenCollapsed);
@@ -466,10 +469,11 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
       const noId = { ...row, State: { ...row.State, Id: undefined } };
       apply([noId, { ...noId }], 'DOM group'); details.duplicateKeys = state(need.child);
       need.child.querySelector('.panel-title').prepend(id); apply();
-      need.group.querySelector(':scope > .panel-heading .bosun-has-note-icon').remove();
+      need.group.querySelector(':scope > .panel-heading :is(.bosun-has-note-icon, .bosun-old-no-note-icon)').remove();
       need.group.querySelector(':scope > .panel-heading .bosun-priority-marker').remove();
       need.group.querySelector(':scope > .panel-heading').classList.remove('bosun-priority-row');
       await new Promise(resolve => win.setTimeout(resolve, 350)); details.selectiveLossRestored = pair();
+      details.selectiveWarningRestored = !!need.group.querySelector(':scope > .panel-heading .bosun-old-no-note-icon');
       const body = need.group.querySelector(':scope > .panel-body'); body.remove();
       await new Promise(resolve => win.setTimeout(resolve, 350)); need.group.appendChild(body);
       await new Promise(resolve => win.setTimeout(resolve, 350)); details.expanded = pair();
@@ -480,7 +484,8 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     return results;
   })()`);
   for (const mode of ['normal']) {
-    const result = indicatorLifecycle[mode], both = [[true, true, true], [true, true, true]];
+    // В этом стенде Subject API и DOM различаются, model reader отсутствует: Note ребёнка не подтверждает всю группу.
+    const result = indicatorLifecycle[mode], both = [[false, true, true], [true, true, true]];
     for (const key of ['initial', 'sameSnapshot', 'priorityRestored', 'recovered', 'replaced', 'selectiveLossRestored', 'expanded']) {
       assert.deepStrictEqual(result[key], both, 'Note/Priority lifecycle: ' + mode + '/' + key);
     }
@@ -490,12 +495,13 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     assert.deepStrictEqual(result.ackUnknownReplacement, [false, false, false], 'A new unresolved node must not inherit stale state');
     assert.deepStrictEqual(result.ackAfterIndexChange, [false, false, false]);
     assert.deepStrictEqual(result.noteRemoved, [[false, true, true], [false, true, true]]);
-    assert.deepStrictEqual(result.priorityRemoved, [[true, false, false], [true, false, false]]);
+    assert.deepStrictEqual(result.priorityRemoved, [[false, false, false], [true, false, false]]);
+    assert.strictEqual(result.selectiveWarningRestored, true);
     for (const conflict of result.nameConflicts) {
-      assert.deepStrictEqual(conflict, [[true, false, false], [true, false, false]], 'Structured name conflicts fail closed');
+      assert.deepStrictEqual(conflict, [[false, false, false], [true, false, false]], 'Structured name conflicts fail closed');
     }
     assert.deepStrictEqual(result.duplicateSnapshot, [[false, false, false], [false, false, false]]);
-    assert.strictEqual(result.duplicateDomNote, 'none');
+    assert.strictEqual(result.duplicateDomNote, 'warning');
     assert.deepStrictEqual(result.mixedUnknown, [false, false, false]);
     assert.deepStrictEqual(result.unmatchedSnapshot, [[false, false, false], [false, false, false]]);
     assert.deepStrictEqual(result.duplicateKeys, [false, false, false]);

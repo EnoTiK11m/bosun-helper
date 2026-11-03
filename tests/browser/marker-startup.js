@@ -8,7 +8,7 @@ async function runPrimeMarkerStartupAssertions(client) {
   const sources = Object.fromEntries(Object.entries({
     settings: 'src/settings/settings.js', alerts: 'src/bosun/alerts-data.js',
     severity: 'src/bosun/needack-severity.js', priority: 'src/bosun/priority-alerts.js',
-    coordinator: 'src/shared/refresh-coordinator.js'
+    coordinator: 'src/shared/refresh-coordinator.js', identity: 'src/bosun/group-identity.js'
   }).map(([key, file]) => [key, readTestScript(file)]));
   sources.content = instrumentContentSource(readTestScript('src/bosun/content.js'));
   const results = await evaluate(client, `(${(async function (sources) {
@@ -26,7 +26,7 @@ async function runPrimeMarkerStartupAssertions(client) {
       const effects = { baseline: 0, sound: 0, add: 0, reconcile: 0, published: 0 };
       const drain = async () => {
         for (let i = 0; i < 100; i++) await Promise.resolve();
-        if (firstMarkerAt === null && doc.querySelector('.bosun-has-note-icon, .bosun-old-no-note-icon')) firstMarkerAt = now;
+        if (firstMarkerAt === null && doc.querySelector('.bosun-has-note-icon:not([data-note-freshness]), .bosun-old-no-note-icon:not([data-note-freshness])')) firstMarkerAt = now;
       };
       const advance = async target => {
         await drain();
@@ -78,7 +78,7 @@ async function runPrimeMarkerStartupAssertions(client) {
       const rows = [1, 2, 3].map(n => ({ Alert: 'synthetic.startup', Subject: 'synthetic child ' + n, Ago: '1m',
         AlertKey: 'synthetic.startup{cluster=two words,disk-name=/,host=node' + n + '}',
         State: { Id: 7000 + n, Alert: 'synthetic.startup',
-          AlertKey: 'synthetic.startup{host=node' + n + ',disk-name=/,cluster=two words}',
+          AlertKey: 'synthetic.startup{cluster=two words,disk-name=/,host=node' + n + '}',
           CurrentStatus: 'warning', Actions: [{ Type: 'Note' }] } }));
       if (scenario === 'slow-no-note-fetch') for (const row of rows) {
         row.Ago = new RealDate(-60000).toISOString(); row.State.Actions = [];
@@ -93,6 +93,13 @@ async function runPrimeMarkerStartupAssertions(client) {
         rows[2].State.AlertKey = 'synthetic.startup{malformed}';
       }
       const bodies = [];
+      win.eval(sources.identity);
+      win.BosunHelperGroupIdentity.read = panel => {
+        const section = panel.closest('[ts-ack-group]')?.getAttribute('ts-ack-group')?.split('.').pop();
+        const subject = panel.querySelector('[ng-bind="group.Subject"]')?.textContent;
+        const group = payload.Groups[section]?.find(value => value.Subject === subject);
+        return group ? { section, children: group.Children.map(row => ({ id: String(row.State.Id), key: row.AlertKey })) } : null;
+      };
       for (const section of ['NeedAck', 'Acknowledged']) {
         const root = doc.createElement('div'); root.setAttribute('ts-ack-group', 'schedule.Groups.' + section);
         const list = doc.createElement('div'); list.className = 'panel-group'; root.appendChild(list); doc.body.appendChild(root);
@@ -267,7 +274,8 @@ async function runPrimeMarkerStartupAssertions(client) {
     assert.strictEqual(results[scenario].early.priority, 0, scenario + ': rejected prime must not paint');
   }
   assert.strictEqual(results.ambiguous.early.priority, 1, 'Only the independent Acknowledged group remains Priority');
-  assert.strictEqual(results.ambiguous.early.note, 1, 'Duplicate IDs fail closed; a malformed rule key must not change independent Note');
+  assert.strictEqual(results.ambiguous.early.note, 0, 'Duplicate IDs and conflicting AlertKey must not confirm a grey group');
+  assert.strictEqual(results.ambiguous.early.noNote, 3, 'Unconfirmed groups must retain orange warnings');
   console.log('Prime marker startup browser regression passed (1600ms instead of 15832ms)');
   return results;
 }

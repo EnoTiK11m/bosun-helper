@@ -255,6 +255,9 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
 
     const note = { Type: 'Note', User: 'operator', Message: 'synthetic note' };
     function resolve(groups, panel) {
+      const root = document.createElement('section'); root.setAttribute('ts-ack-group', 'schedule.Groups.NeedAck');
+      const list = document.createElement('div'); list.className = 'panel-group'; root.appendChild(list); list.appendChild(panel);
+      document.body.replaceChildren(root);
       hooks.rebuildAlertDataIndex({ Groups: { NeedAck: groups } });
       return hooks.resolveGroupState(panel);
     }
@@ -327,13 +330,13 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
     };
   })()`);
   assert.deepStrictEqual(strongIdentityMismatchResult, {
-    idMismatch: 'none',
-    keyMismatch: 'none',
-    collapsedKnownGroup: 'note',
-    subjectOnlyFallback: 'note',
-    ambiguousSubject: 'none',
+    idMismatch: 'warning',
+    keyMismatch: 'warning',
+    collapsedKnownGroup: 'warning',
+    subjectOnlyFallback: 'warning',
+    ambiguousSubject: 'warning',
     exactStrongIdentity: 'note',
-    staleIconStrongMismatch: 'none',
-    duplicateDerivedKey: 'none'
+    staleIconStrongMismatch: 'warning',
+    duplicateDerivedKey: 'warning'
   }, 'Group marker resolution fell back to Subject after a strong identity mismatch');
 };

@@ -169,6 +169,7 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
 
     return {
       singleCollapsedIcons,
+      singleCollapsedWarnings: singleCollapsed.querySelectorAll('.bosun-old-no-note-icon.bosun-parent-marker').length,
       multiCollapsedIcons,
       noNoteIcons,
       ambiguousIcons,
@@ -185,7 +186,8 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     };
   })()`);
   assert.deepStrictEqual(collapsedGroupNoteIndicatorResult, {
-    singleCollapsedIcons: 1,
+    singleCollapsedIcons: 0,
+    singleCollapsedWarnings: 1,
     multiCollapsedIcons: 0,
     noNoteIcons: 0,
     ambiguousIcons: 0,
@@ -197,10 +199,10 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
     reexpandedGroupIcons: 0,
     reexpandedNotedChildIcons: 1,
     reexpandedPlainChildIcons: 0,
-    multiCollapsedWarnings: 1, allNotedIcons: 1, allNotedWarnings: 0, noNoteWarnings: 1,
-    ambiguousWarnings: 0, mismatchWarnings: 0, expandedGroupWarnings: 1, plainChildWarnings: 1,
+    multiCollapsedWarnings: 1, allNotedIcons: 0, allNotedWarnings: 1, noNoteWarnings: 1,
+    ambiguousWarnings: 1, mismatchWarnings: 2, expandedGroupWarnings: 1, plainChildWarnings: 1,
     collapsedAfterExpandWarnings: 1, reexpandedGroupWarnings: 1
-  }, 'Collapsed group Note indicator did not preserve safe child identity semantics');
+  }, 'Unverified collapsed identities must warn; proven visible children retain their own Note');
 
   await client.send('Emulation.setDeviceMetricsOverride', {
     width: 600, height: 800, deviceScaleFactor: 1, mobile: false

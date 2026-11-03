@@ -2212,10 +2212,11 @@
 
   function updateNoteMarkerFreshness(icon, label) {
     const readError = alertNoteStateApi?.getReadStatus() === 'error';
-    const text = label + (readError ? ' — ошибка обновления, состояние не проверено' : alertMarkersFromCache ? ' — кеш, состояние не проверено' : '');
+    const unverified = alertMarkersFromCache || readError || !getAlertNoteSnapshot();
+    const text = label + (readError ? ' — ошибка обновления, состояние не проверено' : unverified ? ' — состояние не проверено' : '');
     if (icon.title !== text) icon.title = text;
     if (icon.getAttribute('aria-label') !== text) icon.setAttribute('aria-label', text);
-    if (alertMarkersFromCache || readError) {
+    if (unverified) {
       if (icon.getAttribute('data-note-freshness') !== 'unverified') icon.setAttribute('data-note-freshness', 'unverified');
     } else if (icon.hasAttribute('data-note-freshness')) icon.removeAttribute('data-note-freshness');
   }
@@ -2241,8 +2242,7 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
-      updateNoteMarkerFreshness(title.querySelector(warnSelector), OLD_NO_NOTE_MINUTES > 0
-        ? `Старше ${OLD_NO_NOTE_MINUTES} мин. и без Note` : 'Нет активного Note');
+      updateNoteMarkerFreshness(title.querySelector(warnSelector), 'Требуется реакция или её наличие не подтверждено');
       return;
     }
 
@@ -2262,21 +2262,6 @@
 
     if (warnIcon) warnIcon.remove();
     if (noteIcon) noteIcon.remove();
-  }
-
-  function getExistingParentMarkerState(groupPanel) {
-    const heading = getPanelHeading(groupPanel);
-    const title = heading?.querySelector('.panel-title');
-    if (!title) return 'none';
-
-    if (title.querySelector(`.${OLD_NO_NOTE_ICON_CLASS}.bosun-parent-marker`)) {
-      return 'warning';
-    }
-    if (title.querySelector(`.${HAS_NOTE_ICON_CLASS}.bosun-parent-marker`)) {
-      return 'note';
-    }
-
-    return 'none';
   }
 
   function ensureChildStateIcon(panel, state) {
@@ -2308,8 +2293,7 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
-      updateNoteMarkerFreshness(title.querySelector(warnSelector), OLD_NO_NOTE_MINUTES > 0
-        ? `Есть алерты старше ${OLD_NO_NOTE_MINUTES} мин. без Note` : 'Есть алерты без активного Note');
+      updateNoteMarkerFreshness(title.querySelector(warnSelector), 'Есть алерты, требующие реакции или её подтверждения');
       return;
     }
 
@@ -2330,83 +2314,42 @@
     if (warnIcon) warnIcon.remove();
     if (noteIcon) noteIcon.remove();
   }
-
   function resolveChildState(panel, parentGroupPanel = null) {
+    if (!getChildHeading(panel)) return 'none';
     const state = resolveChildIndexedState(panel, parentGroupPanel);
-    if (state?.oldNoNote) return 'warning';
-    if (state?.hasNote) return 'note';
-    return 'none';
+    return state?.hasNote === true && alertNoteStateApi?.getReadStatus() !== 'error' ? 'note' : 'warning';
   }
-
   function resolveGroupStateFromDom(groupPanel) {
-    if (!groupPanel) return 'none';
-
-    const childPanels = getGroupChildPanels(groupPanel);
-
-    let hasWarning = false;
-    let hasNote = false;
-
-    for (const childPanel of childPanels) {
-      const state = resolveChildState(childPanel, groupPanel);
-      if (state === 'warning') hasWarning = true;
-      else if (state === 'note') hasNote = true;
-    }
-
-    if (hasWarning) return 'warning';
-    if (hasNote) return 'note';
-
-    const domHasWarning = !!groupPanel.querySelector(`.${OLD_NO_NOTE_ICON_CLASS}:not(.bosun-parent-marker)`);
-    const domHasNote = !!groupPanel.querySelector(`.${HAS_NOTE_ICON_CLASS}:not(.bosun-parent-marker)`);
-
-    if (domHasWarning) return 'warning';
-    if (domHasNote) return 'note';
-
-    return 'none';
+    const children = getGroupChildPanels(groupPanel);
+    return children.length && children.every(child => resolveChildState(child, groupPanel) === 'note') ? 'note' : 'warning';
   }
-
   function resolveGroupState(groupPanel, domIdCounts = null) {
-    const groupKey = buildGroupMarkerKeyFromDom(groupPanel);
-    const groupSubject = getGroupSubjectFromPanel(groupPanel);
-    const hasUniqueSubject = Boolean(
-      groupSubject && groupCountBySubject.get(groupSubject) === 1
-    );
-
-    if (
-      groupKey && (
-        groupHasOldNoNoteByKey.has(groupKey) ||
-        groupHasAnyNoteByKey.has(groupKey)
-      )
-    ) {
-      const hasOldNoNote = groupHasOldNoNoteByKey.get(groupKey) === true;
-      const hasAnyNote = groupHasAnyNoteByKey.get(groupKey) === true;
-
-      if (hasOldNoNote) return 'warning';
-      if (hasAnyNote) return 'note';
-      return 'none';
+    if (!getNeedsAckRoot()?.contains(groupPanel)) return 'none';
+    let record;
+    try { record = resolveModelGroupRecord(groupPanel, null, true); }
+    catch (_) { reportDiagnostics('note-group-identity-failed', 'reader-error'); return 'warning'; }
+    if (record === false) return 'warning';
+    if (record) {
+      const snapshot = getAlertNoteSnapshot();
+      if (!snapshot || alertNoteStateApi?.getReadStatus() === 'error') return 'warning';
+      const visible = getGroupChildPanels(groupPanel);
+      if (visible.some(panel => {
+        const id = getPanelIdFromHeading(getChildHeading(panel));
+        return !record.children.some(row => row.id === id) || (domIdCounts && domIdCounts.get(id) !== 1);
+      })) return 'warning';
+      return record.children.every(row => snapshot.getById('id:' + row.id)?.note === 'present') ? 'note' : 'warning';
     }
-
-    if (hasStrongGroupMarkerIdentityFromDom(groupPanel)) {
-      const state = resolveVisibleChildrenState(groupPanel, null, domIdCounts);
-      return state?.oldNoNote ? 'warning' : state?.hasNote ? 'note' : 'none';
+    // Без model reader серый разрешён только при полном совпадении дочернего DOM с API-ключом группы.
+    const key = buildGroupMarkerKeyFromDom(groupPanel);
+    const modelIndex = snapshotState.modelGroupSnapshotIndexes?.NeedAck;
+    if (modelIndex) {
+      let matched = false;
+      for (const candidate of modelIndex.values()) if (candidate.key === key) { matched = true; break; }
+      if (!matched) return 'warning';
     }
-
-    const domState = resolveGroupStateFromDom(groupPanel);
-    if (domState !== 'none') return domState;
-
-    if (hasUniqueSubject) {
-      const hasOldNoNoteBySubject = groupHasOldNoNoteBySubject.get(groupSubject) === true;
-      const hasAnyNoteBySubject = groupHasAnyNoteBySubject.get(groupSubject) === true;
-
-      if (hasOldNoNoteBySubject) return 'warning';
-      if (hasAnyNoteBySubject) return 'note';
-    }
-
-    const existingState = getExistingParentMarkerState(groupPanel);
-    if (existingState !== 'none') return existingState;
-
-    return 'none';
+    return key && groupHasAnyNoteByKey.has(key) && getGroupChildPanels(groupPanel).length
+      ? resolveGroupStateFromDom(groupPanel) : 'warning';
   }
-
   function ensurePriorityMarker(title, isGroup, priority) {
     return priorityUiApi.ensurePriorityMarker(title, isGroup, priority);
   }
@@ -2509,7 +2452,7 @@
     return identity ? { status: 'read', identity } : null;
   }
 
-  function resolveModelGroupPriority(panel, index) {
+  function resolveModelGroupRecord(panel, index, allowExpanded = false) {
     if (!snapshotState.alertDataIndexReady || !groupIdentityApi || !snapshotState.modelGroupSnapshotIndexes) return null;
     const section = index ? 'Acknowledged' : 'NeedAck';
     const root = index ? getAcknowledgedRoot() : getNeedsAckRoot();
@@ -2525,16 +2468,21 @@
       snapshotState.alertsPayloadApplyVersion !== snapshotGeneration || snapshotState.alertMarkerIndexGeneration !== indexGeneration ||
       snapshotState.modelGroupSnapshotIndexes !== snapshotIndexes || !panel.isConnected || !root.isConnected ||
       (index ? getAcknowledgedRoot() : getNeedsAckRoot()) !== root ||
-      !root.contains(panel) || getPanelHeading(panel) !== heading || getGroupChildPanels(panel).length ||
+      !root.contains(panel) || getPanelHeading(panel) !== heading || (!allowExpanded && getGroupChildPanels(panel).length) ||
       (index && index !== snapshotState.acknowledgedPriorityIndex)) return false;
     const signature = identity.children.map(row => row.id).sort().join(',');
     const record = snapshotIndexes[section]?.get(signature);
     if (!record || record.children.length !== identity.children.length || identity.children.some(row =>
       !record.children.some(expected => expected.id === row.id && expected.key === row.key))) return false;
+    return record;
+  }
+
+  function resolveModelGroupPriority(panel, index) {
+    const record = resolveModelGroupRecord(panel, index);
+    if (record === null || record === false) return record;
     const byKey = index ? index.groupHasPriorityByKey : groupHasPriorityByKey;
     return byKey.has(record.key) && byKey.get(record.key) === true;
   }
-
   function resolveGroupPriority(groupPanel, index = null, domIdCounts = null) {
     if (!getGroupChildPanels(groupPanel).length) {
       const modelPriority = resolveModelGroupPriority(groupPanel, index);
@@ -2583,6 +2531,10 @@
   }
 
   function applyNeedsAckMarkersFromData(options = {}) {
+    document.querySelectorAll(
+      '[ts-ack-group="schedule.Groups.Acknowledged"] .bosun-has-note-icon, ' +
+      '[ts-ack-group="schedule.Groups.Acknowledged"] .bosun-old-no-note-icon, .bosun-unknown-note-icon'
+    ).forEach(icon => icon.remove());
     const expired = expireRestoredNoteMarkers();
     const preserveExistingOnNone = !expired && options.preserveExistingOnNone === true;
 

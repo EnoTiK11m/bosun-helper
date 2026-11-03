@@ -12,6 +12,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function bosunModel() {
   const group = { Subject: 'synthetic group', Children: [{ State: { Id: 123 }, AlertKey: 'synthetic.alert{site=example}' }] };
+  globalThis.__fixtureBosunGroup = group;
   globalThis.angular = { element(node) { return { scope: () => ({ group }),
     isolateScope: () => ({ groups: node.getAttribute('ts-ack-group') === 'schedule.Groups.NeedAck' ? [group] : [] }) }; } };
 }
@@ -192,7 +193,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     }] }], Acknowledged: [] } };
     const slow = await createPage(`https://${CONFIG.bosunHosts[0]}/?slow-prime=1`, true, { delayMs: 4050, payload: slowPayload });
     await isolated(slow, slowId);
-    await waitFor(() => value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'),
+    await waitFor(async () => slow.alertsReceivedAt !== null && await value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker:not([data-note-freshness])"))'),
       'fresh slow prime marker before foreign lease expires');
     assert.equal(slow.alertsRequests, 1, 'Native MV3 slow prime must not trigger duplicate fetch');
     assert.equal(await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1',
@@ -229,7 +230,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await isolated(unknown, slowId);
     await waitFor(() => value(unknown.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("данные неполные")'),
       'Native unknown Note must not display all processed');
-    assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon, .bosun-has-note-icon"))'), false);
+    assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-has-note-icon"))'), false);
+    assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon"))'), true);
     assert.deepEqual(unknown.errors, []);
     await closePage(unknown);
     await closePage(slow); await closePage(slowStorage);
@@ -257,7 +259,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(async () => versions.get(worker.versionId)?.runningStatus === 'stopped', 'stopped ledger worker');
     const ledgerReader = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-reader=1`, true, { delayMs: 4050, payload: slowPayload });
     const ledgerContext = await isolated(ledgerReader, ledgerId);
-    await waitFor(() => value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
+    await waitFor(() => value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("Warn: 1")'),
       'cold tab must restore the ledger after worker restart');
     assert.equal(ledgerReader.alertsReceivedAt, null, 'Ledger restore must precede the first HTTP receipt');
     assert.ok((await value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent')).includes('Warn: 1'));
@@ -308,6 +310,19 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await ledgerPeer.client.send('Page.bringToFront');
     await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'peer recovery when visible');
     assert.deepEqual(ledgerPeer.errors, []); await closePage(ledgerPeer);
+    const markerRows = Array.from({ length: 48 }, (_, i) => ({ Subject: 'same synthetic name',
+      AlertKey: 'synthetic.native{node=n' + i + '}', State: { Id: i + 1, CurrentStatus: 'warning', Actions: i === 47 ? [] : [{ Type: 'Note' }] } }));
+    const markerOptions = { delayMs: 1000, payload: { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: markerRows }], Acknowledged: [] } } };
+    const markers = await createPage(`https://${CONFIG.bosunHosts[0]}/?markers=1`, true, markerOptions);
+    await value(markers.client, `__fixtureBosunGroup.Children = ${JSON.stringify(markerRows)};true`);
+    await markers.client.send('Page.bringToFront');
+    await waitFor(async () => markers.alertsReceivedAt !== null && await value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker:not([data-note-freshness])"))'), '48-child native collapsed warning');
+    markerRows[47].State.Actions = [{ Type: 'Note' }];
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker"))'), '48-child native all-Note group', 20000);
+    delete markerRows[47].State.Actions;
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'), '48-child native unknown group', 20000);
+    assert.equal(await value(markers.client, 'document.querySelectorAll(".bosun-unknown-note-icon").length'), 0);
+    assert.deepEqual(markers.errors, []); await closePage(markers);
     assert.deepEqual(workerErrors, []); assert.deepEqual(ledgerReader.errors, []);
     await closePage(ledgerReader); await closePage(ledgerStorage);
     await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);

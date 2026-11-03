@@ -51,6 +51,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
         warning: doc.querySelectorAll('.bosun-old-no-note-icon:not(.bosun-parent-marker)').length,
         note: doc.querySelectorAll('.bosun-has-note-icon:not(.bosun-parent-marker)').length });
       hooks.applyAlertsPayload(payload, { source: 'follower' });
+      for (let i = 0; i < 5; i++) hooks.applyNeedsAckMarkersFromData();
       const first = hooks.alertNoteSnapshotForTest(), firstFacts = facts(), firstReads = reads;
       const maps = hooks.markerCacheMaps();
       rows[0].State.Actions = [{ Type: 'Note' }]; rows[1].State.Actions = []; rows.reverse();
@@ -69,11 +70,11 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
   assert.equal(result.firstReads, 48); assert.equal(result.reads, 96); assert.equal(result.legacyReads, 0);
   assert.equal(result.writes, 0); assert.equal(result.requests, 0);
   for (const facts of [result.firstFacts, result.secondFacts]) {
-    assert.equal(facts.warning, 16); assert.equal(facts.note, 16);
+    assert.equal(facts.warning, 32); assert.equal(facts.note, 16);
     assert.ok(facts.notice.includes('Warn: 16')); assert.ok(facts.notice.includes('данные неполные'));
   }
   assert.ok(result.partial.notice.includes('данные неполные'));
-  assert.equal(result.partial.warning, 0); assert.equal(result.partial.note, 0);
+  assert.equal(result.partial.warning, 48); assert.equal(result.partial.note, 0);
   for (const key of ['references', 'stableRecord', 'stale', 'cleared']) assert.equal(result[key], true, key);
   assert.equal(result.partialComplete, false);
   const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js'].map(readTestScript);

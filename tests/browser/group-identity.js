@@ -470,9 +470,12 @@ async function runAngularGroupIdentityAssertions(client, subjectRegressionOnly =
             })()`);
             await mutateMain(`(() => {
               let reads=0;
+              globalThis.expandedRaceArmed=false;
+              window.addEventListener('bh-expanded-race-arm',()=>{expandedRaceArmed=true;},{once:true});
+              window.addEventListener('bh-expanded-race-disarm',()=>{expandedRaceArmed=false;},{once:true});
               beforeScopeRead=node=>{
                 const entry=fixtureBodies.find(row=>row.section==='${section}');
-                if(node!==entry.panel||++reads!==3)return;beforeScopeRead=null;
+                if(!expandedRaceArmed||node!==entry.panel||++reads!==3)return;beforeScopeRead=null;
                 const panel=entry.panel,mutation='${mutation}',childPanel=panel.querySelector('[ng-repeat="child in group.Children"]');
                 if(mutation==='panel')panel.replaceWith(panel.cloneNode(true));
                 if(mutation==='heading')panel.firstElementChild.replaceWith(panel.firstElementChild.cloneNode(true));
@@ -493,7 +496,12 @@ async function runAngularGroupIdentityAssertions(client, subjectRegressionOnly =
               };
             })()`);
             const race=await run(`(() => {
-              __BosunHelperBrowserTest.singleAlertAge.refresh();
+              const read=BosunHelperGroupIdentity.readExpandedSingleton;
+              BosunHelperGroupIdentity.readExpandedSingleton=(...args)=>{
+                window.dispatchEvent(new Event('bh-expanded-race-arm'));
+                try{return read(...args);}finally{window.dispatchEvent(new Event('bh-expanded-race-disarm'));}
+              };
+              try{__BosunHelperBrowserTest.singleAlertAge.refresh();}finally{BosunHelperGroupIdentity.readExpandedSingleton=read;}
               return {writes:expandedRaceWrites.slice(),text:expandedOldCount.textContent};
             })()`);
             if(mutation==='snapshot') {
