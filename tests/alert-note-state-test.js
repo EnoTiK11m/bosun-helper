@@ -229,4 +229,56 @@ async function testCachedFallbackUnion() {
   tracker.destroy(); notes.clear();
   console.log('Session/legacy union passed (no duplicate counts, newer detections, recovered status and zero writes).');
 }
-testSharedConsumers().then(testNewerCrossTabDetection).then(testCachedFallbackUnion).catch(error => { console.error(error); process.exitCode = 1; });
+async function testReadFreshness() {
+  let clock = 1000, writes = 0, last;
+  const notes = context.BosunHelperAlertNoteState.createAlertNoteState({
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
+    getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+    getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => clock
+  });
+  let p = null, view = null;
+  const tracker = context.BosunHelperNewAlertTracker.createNewAlertTracker({
+    getStorage: () => ({ get(_keys, callback) { callback({}); }, set(_value, callback) { writes++; callback(); } }),
+    getLastError: () => null, storageChanges: null, getNoteSnapshot: () => view,
+    getRestoredNoteSnapshot: notes.getRestoredSnapshot, getNoteReadStatus: notes.getReadStatus,
+    onChange: value => { last = value; }
+  });
+  await tracker.start(); notes.markReadError(); tracker.refreshPresentation();
+  assert.equal(last.status, 'error'); assert.equal(last.total, 0);
+  clock++; p = payload([child(1, [{ Type: 'Note' }])]);
+  view = notes.update(p, { observedAt: clock }); tracker.refreshPresentation();
+  assert.equal(last.status, 'observed'); assert.equal(last.total, 0);
+  const record = view.getById('id:1');
+  clock++; notes.markReadError(); tracker.refreshPresentation();
+  assert.equal(last.status, 'error'); assert.equal(view.getById('id:1'), record);
+  assert.equal(view.isCurrent(), true, 'Read errors change freshness, not the identity or content of accepted facts');
+  clock++; view = notes.update(p); tracker.refreshPresentation();
+  assert.equal(last.status, 'error', 'A local rebuild is not a new server receipt');
+  view = notes.update(p, { observedAt: 1001 }); tracker.refreshPresentation();
+  assert.equal(last.status, 'error', 'An old async receipt must not clear a newer read error');
+  clock = 900; notes.markReadError(); view = notes.update(p, { observedAt: 1001 }); tracker.refreshPresentation();
+  assert.equal(last.status, 'error', 'A backwards clock must not lower the failure fence');
+  clock = 1004; view = notes.update(payload([child(1, [])]), { observedAt: clock }); tracker.refreshPresentation();
+  assert.equal(last.status, 'observed'); assert.equal(last.total, 1);
+  const cached = notes.exportCache(); notes.clear(); view = null;
+  assert.equal(notes.getReadStatus(), 'loading'); assert.equal(notes.restoreCache(cached), true);
+  notes.markReadError(); tracker.refreshPresentation();
+  assert.equal(last.status, 'error'); assert.equal(last.total, 1);
+  notes.clear(); tracker.destroy(); assert.equal(writes, 0, 'Freshness presentation must not write tracker state');
+  clock = 2000; p = payload([child(2, [{ Type: 'Note' }])]); view = notes.update(p, { observedAt: clock });
+  const seeded = context.BosunHelperNewAlertTracker.createNewAlertTracker({
+    getStorage: () => ({ get(keys, callback) { callback({ [keys[0]]: { version: 1,
+      alerts: [{ id: 'id:2', severity: 'warning', detectedAt: 1 }] } }); },
+    set(_value, callback) { writes++; callback(); } }), getLastError: () => null, storageChanges: null,
+    getNoteSnapshot: () => view, getNoteReadStatus: notes.getReadStatus, onChange: value => { last = value; }
+  });
+  await seeded.start(); notes.markReadError(); await seeded.reconcile(p);
+  assert.equal(writes, 0, 'A failed read must not let a local reconcile persist removal of awaiting state');
+  notes.clear(); seeded.refreshPresentation(); assert.equal(last.total, 1);
+  clock++; view = notes.update(p, { observedAt: clock }); await seeded.reconcile(p);
+  notes.clear(); seeded.refreshPresentation(); assert.equal(last.total, 0); assert.equal(writes, 1);
+  seeded.destroy();
+  console.log('Note read freshness passed (empty/live/cached/error, receipt fence, backwards clock and read-only recovery).');
+}
+
+testSharedConsumers().then(testNewerCrossTabDetection).then(testCachedFallbackUnion).then(testReadFreshness).catch(error => { console.error(error); process.exitCode = 1; });

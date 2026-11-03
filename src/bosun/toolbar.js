@@ -68,7 +68,8 @@
     if (normal > 0) visibleCounts.push(`OK: ${normal}`);
     const incomplete = state.newAlertNoticeStatus === 'incomplete';
     const unverified = ['loading', 'unverified'].includes(state.newAlertNoticeStatus);
-    const suffix = incomplete ? ' — данные неполные' : unverified ? ' — состояние не проверено' : '';
+    const suffix = state.newAlertNoticeStatus === 'error' ? ' — ошибка обновления, состояние не проверено'
+      : incomplete ? ' — данные неполные' : unverified ? ' — состояние не проверено' : '';
     const nextText = total ? `Новые алерты: ${visibleCounts.join(', ')}${suffix}`
       : suffix ? `Алерты без Note${suffix}` : '';
     if (notice.textContent !== nextText) notice.textContent = nextText;

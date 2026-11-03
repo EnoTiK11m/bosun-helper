@@ -35,6 +35,7 @@
     let lastAcceptedTerm = '';
     let lastAcceptedSequence = 0;
     let lastSnapshot = null;
+    let lastReadError = null;
     let lastSnapshotGeneration = -1;
     let heartbeatTimer = null;
     let pollTimer = null;
@@ -80,13 +81,15 @@
         lease.tabId !== snapshot.leaderTabId ||
         lease.term !== snapshot.term ||
         snapshot.term !== lastAcceptedTerm ||
-        snapshot.seq !== lastAcceptedSequence
+        (snapshot.seq !== lastAcceptedSequence && !(lastReadError?.term === snapshot.term &&
+          lastReadError.seq === lastAcceptedSequence && lastReadError.seq > snapshot.seq))
       ) return false;
       applySnapshot(snapshot.payload, {
         source: 'follower',
         reason: 'visibility-buffer',
         fetchedAt
       });
+      if (lastReadError) reportDiagnostics('refresh-coordinator-peer-fetch-failed', 'snapshot-unavailable');
       return true;
     }
 
@@ -228,6 +231,7 @@
           }
         }
         sequence += 1;
+        lastReadError = null;
         lastAcceptedSequence = sequence;
         lastSnapshot = {
           type: 'snapshot',
@@ -249,6 +253,10 @@
           error?.name === 'AbortError' &&
           (refreshController?.signal?.aborted || stopped || expectedGeneration !== lifecycleGeneration || role !== 'leader')
         ) return;
+        sequence += 1;
+        lastAcceptedSequence = sequence;
+        lastReadError = { type: 'snapshot-error', leaderTabId: tabId, term, seq: sequence, fetchedAt: Date.now() };
+        if (!fallbackMode) post(lastReadError);
         reportDiagnostics('refresh-coordinator-fetch-failed', error?.message || 'unknown-error');
       } finally {
         if (!isCurrentOperation(context) || activeRefreshContext !== context) return;
@@ -345,6 +353,7 @@
       deferredFollowerSnapshot = null;
       term = candidateTerm;
       sequence = 0;
+      lastReadError = null;
       lastAcceptedTerm = candidateTerm;
       lastAcceptedSequence = 0;
       reportDiagnostics('refresh-role', 'leader');
@@ -354,8 +363,9 @@
       return true;
     }
 
-    async function validateSnapshot(message) {
-      if (!message || message.type !== 'snapshot' || message.version !== 1) return false;
+    async function validateSnapshot(message, type = 'snapshot') {
+      if (!message || message.type !== type || message.version !== 1) return false;
+      if (type === 'snapshot-error' && (typeof message.fetchedAt !== 'number' || !Number.isSafeInteger(message.seq))) return false;
       if (typeof message.term !== 'string' || !message.term) return false;
       if (!Number.isInteger(message.seq) || message.seq <= 0) return false;
       const fetchedAt = Number(message.fetchedAt);
@@ -376,8 +386,8 @@
         expectedGeneration !== lifecycleGeneration
       ) return;
       try {
-        if (message.type === 'snapshot') {
-          if (role === 'leader' || !(await validateSnapshot(message))) return;
+        if (message.type === 'snapshot' || message.type === 'snapshot-error') {
+          if (role === 'leader' || !(await validateSnapshot(message, message.type))) return;
           if (stopped || expectedGeneration !== lifecycleGeneration || role === 'leader') return;
           if (
             message.term === lastAcceptedTerm &&
@@ -385,6 +395,12 @@
           ) return;
           lastAcceptedTerm = message.term;
           lastAcceptedSequence = message.seq;
+          if (message.type === 'snapshot-error') {
+            lastReadError = message;
+            reportDiagnostics('refresh-coordinator-peer-fetch-failed', 'snapshot-unavailable');
+            return;
+          }
+          lastReadError = null;
           if (deferFollowerSnapshotsWhileHidden && !isVisible()) {
             deferredFollowerSnapshot = message;
             return;
@@ -400,8 +416,9 @@
           requestRefresh(message.reason || 'peer');
           return;
         }
-        if (message.type === 'snapshot-request' && role === 'leader' && lastSnapshot) {
-          if (!post(lastSnapshot)) enterFallback(new Error('refresh snapshot channel unavailable'));
+        if (message.type === 'snapshot-request' && role === 'leader' && (lastSnapshot || lastReadError)) {
+          if (lastSnapshot && !post(lastSnapshot)) { enterFallback(new Error('refresh snapshot channel unavailable')); return; }
+          if (lastReadError) post(lastReadError);
           return;
         }
         if (message.type === 'hello') {
@@ -498,6 +515,7 @@
       role = 'leader';
       deferredFollowerSnapshot = null;
       term = `fallback:${tabId}`;
+      lastReadError = null;
       try { channel?.close?.(); } catch (_) {}
       channel = null;
       clearTimer('heartbeat');
@@ -609,6 +627,7 @@
     function stop() {
       if (stopped) return;
       stopped = true;
+      lastReadError = null;
       lifecycleGeneration += 1;
       abortActiveFetch();
       clearTimer('heartbeat');

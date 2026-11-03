@@ -4,7 +4,7 @@ const { evaluate } = require('./harness/cdp-client');
 
 module.exports = async function runNoteCache({ client, readTestScript, contentSource }) {
   const sources = ['src/settings/settings.js', 'src/bosun/alerts-data.js', 'src/bosun/needack-severity.js',
-    'src/bosun/new-alert-tracker.js'].map(readTestScript);
+    'src/bosun/new-alert-tracker.js', 'src/shared/refresh-coordinator.js'].map(readTestScript);
   const result = await evaluate(client, `(${async function (sources, content) {
     const key = 'bosunAlertMarkerCacheV1', previous = sessionStorage.getItem(key);
     let clock = 1000000, requests = 0, writes = 0;
@@ -24,6 +24,12 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       win.clearTimeout = id => timers.delete(id);
       win.fetch = () => { requests++; return new Promise(() => {}); };
       for (const source of sources) win.eval(source);
+      let coordinatorOptions;
+      const createCoordinator = win.BosunHelperRefreshCoordinator.createRefreshCoordinator;
+      win.BosunHelperRefreshCoordinator.createRefreshCoordinator = options => {
+        coordinatorOptions = options;
+        return createCoordinator(options);
+      };
       const seed = Object.fromEntries(win.BosunHelperSettings.SCHEMA.filter(item => item.path.startsWith('features.'))
         .map(item => [item.storageKey, item.path === 'features.visualNewAlertNotifications']));
       win.chrome = { runtime: { lastError: null, ...(ledgerRead ? {
@@ -48,7 +54,8 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
         provisional: win.document.querySelectorAll('[data-note-freshness="unverified"]').length,
         labelsUnverified: [...win.document.querySelectorAll('.bosun-old-no-note-icon')].every(icon => icon.title.includes('не проверено')),
         ready: hooks.startupState().ready });
-      return { win, hooks, timers, facts, ledgerCallbacks };
+      return { win, hooks, timers, facts, ledgerCallbacks,
+        failRefresh: () => coordinatorOptions.reportDiagnostics('refresh-coordinator-fetch-failed', 'synthetic') };
     }
     try {
       sessionStorage.removeItem(key);
@@ -64,6 +71,14 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       const routeRestored = restored.facts();
       restored.hooks.applyAlertsPayload(payload(1), { source: 'follower' });
       const fresh = restored.facts(), lateRestoreRejected = restored.hooks.restoreMarkerCache().restored === false;
+      const allNoted = payload(1);
+      for (const row of allNoted.Groups.NeedAck[0].Children) row.State.Actions = [{ Type: 'Note', User: 'synthetic', Message: 'checked' }];
+      restored.hooks.applyAlertsPayload(allNoted, { source: 'follower' });
+      const beforeFailure = restored.facts();
+      // Вызывается тот же callback, которым координатор сообщает только актуальную ошибку операции.
+      restored.failRefresh(); const afterFailure = restored.facts();
+      clock++; restored.hooks.applyAlertsPayload(payload(1), { source: 'follower', fetchedAt: clock });
+      const recoveredFailure = restored.facts();
       sessionStorage.removeItem(key);
       const late = await create(true, true);
       late.hooks.applyAlertsPayload(payload(1), { source: 'follower' }); const beforeLate = late.facts();
@@ -79,6 +94,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       const resumedLedger = suspended.facts();
       sessionStorage.setItem(key, saved);
       const expiring = await create(true); clock += 600001;
+      expiring.failRefresh();
       expiring.hooks.runDomRefreshPass({ preserveExistingOnNone: true });
       const expired = expiring.facts();
       first.hooks.scheduleMarkerCache();
@@ -90,6 +106,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
       const expiredAtStartup = await create(true);
       return { before, routeRestored, fresh, expired, expiredAtStartup: expiredAtStartup.facts(), positiveCleared, lateRestoreRejected,
         lateResponseIgnored, oldGenerationIgnored, resumedLedger,
+        beforeFailure, afterFailure, recoveredFailure,
         identity: Object.entries(maps).every(([name, map]) => restored.hooks.markerCacheMaps()[name] === map),
         observedAt: blob.noteState.observedAt, lateObservedAt: staleWritten.noteState?.observedAt ?? null,
         entries: blob.noteState.entries.length, writes, requests };
@@ -111,6 +128,11 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
     assert.ok(row.notice.includes('не проверено'));
   }
   assert.equal(result.positiveCleared, true); assert.equal(result.lateRestoreRejected, true); assert.equal(result.identity, true);
+  assert.equal(result.beforeFailure.notice, '');
+  assert.ok(result.expired.notice.includes('ошибка'), 'Cache expiry must not clear an outstanding read error');
+  assert.ok(result.afterFailure.notice.includes('ошибка'), 'Failed refresh must not leave a hidden all-processed notice');
+  assert.ok(result.afterFailure.provisional > 0, 'Previous Note facts must be visibly unverified after a read error');
+  assert.equal(result.recoveredFailure.notice, 'Новые алерты: Warn: 1');
   assert.equal(result.lateResponseIgnored, true); assert.equal(result.oldGenerationIgnored, true);
   assert.equal(result.resumedLedger.warning, 1); assert.ok(result.resumedLedger.notice.includes('состояние не проверено'));
   assert.equal(result.writes, 0, 'Restored presentation must not publish tracker data');

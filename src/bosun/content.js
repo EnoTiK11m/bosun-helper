@@ -300,6 +300,7 @@
   const newAlertTrackerApi = globalThis.BosunHelperNewAlertTracker?.createNewAlertTracker?.({
     getNoteSnapshot: payload => getAlertNoteSnapshot(payload),
     getRestoredNoteSnapshot: () => alertNoteStateApi?.getRestoredSnapshot(),
+    getNoteReadStatus: () => alertNoteStateApi?.getReadStatus(),
     storageKey: `${NEW_ALERT_TRACKER_STORAGE_KEY}:${window.location.origin}`,
     getStorage: () => getChromeLocalStorage(),
     getLastError: () => getChromeStorageLastError(),
@@ -347,7 +348,12 @@
     shouldRun: () => isDashboardEnhancementsPage(),
     reportDiagnostics: (eventName, details = '') => {
       reportDiagnostics(eventName, details);
-      if (eventName === 'refresh-coordinator-fetch-failed') {
+      if (eventName === 'refresh-coordinator-fetch-failed' || eventName === 'refresh-coordinator-peer-fetch-failed') {
+        if (isDashboardEnhancementsPage()) {
+          alertNoteStateApi?.markReadError();
+          newAlertTrackerApi?.refreshPresentation();
+          applyNeedsAckMarkersFromData({ preserveExistingOnNone: true });
+        }
         setToolbarStatus('refresh', 'Не удалось синхронизировать алерты', 'error', {
           title: details,
           ttlMs: 12000
@@ -2205,10 +2211,11 @@
   }
 
   function updateNoteMarkerFreshness(icon, label) {
-    const text = label + (alertMarkersFromCache ? ' — кеш, состояние не проверено' : '');
+    const readError = alertNoteStateApi?.getReadStatus() === 'error';
+    const text = label + (readError ? ' — ошибка обновления, состояние не проверено' : alertMarkersFromCache ? ' — кеш, состояние не проверено' : '');
     if (icon.title !== text) icon.title = text;
     if (icon.getAttribute('aria-label') !== text) icon.setAttribute('aria-label', text);
-    if (alertMarkersFromCache) {
+    if (alertMarkersFromCache || readError) {
       if (icon.getAttribute('data-note-freshness') !== 'unverified') icon.setAttribute('data-note-freshness', 'unverified');
     } else if (icon.hasAttribute('data-note-freshness')) icon.removeAttribute('data-note-freshness');
   }
@@ -2610,7 +2617,7 @@
     alertMarkersFromCache = false;
     for (const map of Object.values(getAlertMarkerCacheMaps())) map.clear();
     snapshotState.alertDataIndexReady = false;
-    alertNoteStateApi?.clear();
+    alertNoteStateApi?.clear({ preserveReadError: true });
     getNeedsAckRoot()?.querySelectorAll(`.${OLD_NO_NOTE_ICON_CLASS}, .${HAS_NOTE_ICON_CLASS}`).forEach(icon => icon.remove());
     newAlertTrackerApi?.refreshPresentation?.();
     return true;

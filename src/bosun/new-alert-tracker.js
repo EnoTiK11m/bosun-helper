@@ -17,6 +17,7 @@
       hasNoteFromActions = () => false,
       getNoteSnapshot = null,
       getRestoredNoteSnapshot = null,
+      getNoteReadStatus = () => null,
       onChange = () => {},
       reportDiagnostics = () => {}
     } = options;
@@ -60,7 +61,7 @@
             (!snapshot.has(identity) || snapshot.getById(identity)?.note === 'present')) unknownNotes++;
         }
         onChange({ counts: snapshot.counts, total: snapshot.total, unknownNotes,
-          status: snapshot.complete && !unknownNotes ? 'observed' : 'incomplete' });
+          status: getNoteReadStatus() === 'error' ? 'error' : snapshot.complete && !unknownNotes ? 'observed' : 'incomplete' });
         return;
       }
       const cached = getRestoredNoteSnapshot?.();
@@ -74,7 +75,7 @@
           counts[severity] = (counts[severity] || 0) + 1;
           total++;
         }
-        onChange({ counts, total, unknownNotes: cached.unknownCount, status: 'unverified' });
+        onChange({ counts, total, unknownNotes: cached.unknownCount, status: getNoteReadStatus() === 'error' ? 'error' : 'unverified' });
         return;
       }
       const counts = { warning: 0, critical: 0, unknown: 0 };
@@ -82,7 +83,7 @@
         const severity = normalizeSeverity(value.severity);
         counts[severity] = (counts[severity] || 0) + 1;
       }
-      onChange({ counts, total: tracked.size, status: getNoteSnapshot && snapshotStatus === 'observed' ? 'unverified' : snapshotStatus });
+      onChange({ counts, total: tracked.size, status: getNoteReadStatus() === 'error' ? 'error' : getNoteSnapshot && snapshotStatus === 'observed' ? 'unverified' : snapshotStatus });
     }
 
     function applyStoredValue(value) {
@@ -268,6 +269,7 @@
       if (!started || generation !== lifecycleGeneration || revision !== reconcileRevision) return;
       // Восстановление может завершиться после потери владения или смены снимка, разрешившего этот вызов.
       if (!canReconcile()) return;
+      if (getNoteReadStatus() === 'error') { notify(); return; }
       const shared = getNoteSnapshot?.(payload);
       // Отсутствующий NeedAck может быть omitempty или неполным ответом: это не доказательство пустого списка.
       if ((getNoteSnapshot && !shared) || (!shared && !hasReconcileStructure(payload))) {

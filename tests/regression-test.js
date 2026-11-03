@@ -179,6 +179,7 @@ function createCoordinatorTab(name, clock, shared, options = {}) {
       return { owner: name, fetchCount };
     },
     applySnapshot(payload, metadata) { applied.push({ payload, metadata }); },
+    reportDiagnostics: options.reportDiagnostics,
     visiblePollMs: 100,
     hiddenPollMs: 500,
     leaseMs: 240,
@@ -198,6 +199,64 @@ function createCoordinatorTab(name, clock, shared, options = {}) {
     },
     get fetchCount() { return fetchCount; }
   };
+}
+
+async function testFollowerReadErrors() {
+  const clock = createFakeClock(), shared = createSharedCoordination(clock), errors = [];
+  let fail = false;
+  const leader = createCoordinatorTab('error-leader', clock, shared, { fetchSnapshot() {
+    if (fail) throw Error('synthetic private error'); return { valid: true };
+  } });
+  const follower = createCoordinatorTab('error-follower', clock, shared, {
+    reportDiagnostics: event => { if (event === 'refresh-coordinator-peer-fetch-failed') errors.push(event); }
+  });
+  leader.coordinator.start(); await clock.advance(0); follower.coordinator.start(); await clock.advance(0);
+  const monitor = new shared.BroadcastChannel(shared.openChannelNames[0]), messages = [];
+  monitor.addEventListener('message', event => messages.push(event.data));
+  fail = true; await clock.advance(100);
+  assert.equal(errors.length, 1, 'A follower must learn that the accepted leader read failed');
+  assert.equal(follower.fetchCount, 0, 'Error propagation must not start independent follower polling');
+  assert.equal(leader.coordinator.ownsSnapshot(leader.applied[0].payload), false);
+  const error = messages.find(message => message.type === 'snapshot-error');
+  assert.ok(error); assert.equal(JSON.stringify(error).includes('private'), false);
+  const joinedErrors = [];
+  const joined = createCoordinatorTab('error-joined', clock, shared, {
+    reportDiagnostics: event => { if (event === 'refresh-coordinator-peer-fetch-failed') joinedErrors.push(event); }
+  });
+  joined.coordinator.start(); await clock.advance(0); await flushMicrotasks(); await clock.advance(0);
+  assert.equal(joinedErrors.length, 1);
+  const count = errors.length;
+  for (const invalid of [{ ...error, version: 2 }, { ...error, seq: 0 }, { ...error, seq: Infinity },
+    { ...error, seq: error.seq + 10, fetchedAt: clock.now + 5001 },
+    { ...error, seq: error.seq + 10, fetchedAt: clock.now - 60001 },
+    { ...error, seq: error.seq + 10, leaderTabId: 'wrong' }, { ...error, seq: error.seq + 10, term: 'wrong' }, error]) {
+    monitor.postMessage(invalid); await clock.advance(0);
+  }
+  assert.equal(errors.length, count, 'Invalid or replayed peer errors must be ignored');
+  fail = false; await clock.advance(100);
+  assert.equal(follower.applied.at(-1).payload.valid, true);
+  monitor.postMessage(error); await clock.advance(0); assert.equal(errors.length, count);
+  follower.setVisibility('hidden'); await clock.advance(100);
+  const hiddenApplied = follower.applied.length;
+  fail = true; await clock.advance(100);
+  assert.equal(errors.length, count + 1, 'Hidden followers must also invalidate freshness');
+  follower.setVisibility('visible'); await clock.advance(0);
+  assert.equal(follower.applied.length, hiddenApplied + 1, 'Useful deferred facts must remain available after a newer error');
+  assert.equal(errors.length, count + 2, 'Deferred facts must not erase the newer read failure');
+  follower.coordinator.stop(); const stoppedCount = errors.length;
+  await clock.advance(100); assert.equal(errors.length, stoppedCount);
+  joined.coordinator.stop(); leader.coordinator.stop(); monitor.close(); await clock.advance(0);
+  assert.equal(shared.openChannelCount, 0);
+  const initialClock = createFakeClock(), initialShared = createSharedCoordination(initialClock), initialErrors = [];
+  const initialLeader = createCoordinatorTab('initial-error', initialClock, initialShared, { fetchSnapshot() { throw Error('synthetic'); } });
+  initialLeader.coordinator.start(); await initialClock.advance(0);
+  const initialFollower = createCoordinatorTab('initial-error-peer', initialClock, initialShared, {
+    reportDiagnostics: event => { if (event === 'refresh-coordinator-peer-fetch-failed') initialErrors.push(event); }
+  });
+  initialFollower.coordinator.start(); await initialClock.advance(0); await flushMicrotasks(); await initialClock.advance(0);
+  assert.equal(initialErrors.length, 1, 'Joining followers must learn an error even before the first successful snapshot');
+  assert.equal(initialFollower.fetchCount, 0);
+  initialFollower.coordinator.stop(); initialLeader.coordinator.stop(); await initialClock.advance(0);
 }
 
 async function testHiddenFollowerDefersSnapshotsUntilVisible() {
@@ -2720,6 +2779,7 @@ async function testGrafanaFocusedEditorDoesNotOverwriteUnknownPartialDelete() {
   await testCoordinatorMultipleStaleHeartbeatsAreNoOps();
   await testGrafanaRejectsTargetRouteDrift();
   await testRefreshCoordinatorRejoinTracksRotatedToken();
+  await testFollowerReadErrors();
   await testHiddenFollowerDefersSnapshotsUntilVisible();
   await testHiddenFollowerRejectsSnapshotFromExpiredLeader();
   await testCoordinatorStopAbortsActiveFetch();

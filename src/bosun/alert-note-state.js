@@ -24,6 +24,7 @@
   function createAlertNoteState({ readEvidence, normalizeChildren, getChildStableKey, getGroupStableKey,
     getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {} }) {
     let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
+    let readErrorAt = null;
     const unknown = Object.freeze({ note: 'unknown', hasUserComment: false, reason: 'missing-evidence' });
     const isCurrent = value => value === generation;
 
@@ -100,6 +101,7 @@
       const view = createView({ generation: currentGeneration, sourceVersion: metadata.sourceVersion,
         markerGeneration: metadata.markerGeneration, observedAt, complete, unknownCount, total,
         errors: Object.freeze(errors), counts: frozenCounts }, records, byEntity, ids, unknown, isCurrent);
+      if (readErrorAt !== null && Number.isFinite(metadata.observedAt) && observedAt > readErrorAt) readErrorAt = null;
       latest = view; latestPayload = payload;
       return view;
     }
@@ -155,8 +157,16 @@
       return restored?.isCurrent() ? restored : null;
     }
 
-    function clear() { generation++; latest = null; latestPayload = null; restored = null; }
-    return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot });
+    function markReadError() {
+      try { const failedAt = now(); readErrorAt = Number.isFinite(failedAt) ? Math.max(readErrorAt ?? -Infinity, failedAt) : Infinity; }
+      catch (_) { readErrorAt = Infinity; }
+    }
+    function getReadStatus() { return readErrorAt !== null ? 'error' : latest ? 'observed' : restored ? 'unverified' : 'loading'; }
+    function clear(options) {
+      generation++; latest = null; latestPayload = null; restored = null;
+      if (options?.preserveReadError !== true) readErrorAt = null;
+    }
+    return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot, markReadError, getReadStatus });
   }
 
   globalThis.BosunHelperAlertNoteState = Object.freeze({ createAlertNoteState });

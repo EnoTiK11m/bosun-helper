@@ -41,8 +41,8 @@ const GRAFANA_HTML = '<!doctype html><div class="query-row"><button>Code</button
   '<textarea class="inputarea monaco-mouse-cursor-text" role="textbox" style="width:300px;height:32px"></textarea></div>' +
   '<button id="run">Run queries</button></div><script>(' + grafanaModel.toString() + ')();</script>';
 
-async function waitFor(test, label) {
-  const deadline = Date.now() + 8000;
+async function waitFor(test, label, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) { const result = await test(); if (result) return result; await delay(40); }
   throw Error('Synthetic MV3 timeout: ' + label);
 }
@@ -78,6 +78,12 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
           const alerts = address.pathname === '/api/alerts';
           if (alerts) {
             page.alertsRequests++;
+            if (page.failAlerts) {
+              page.failedAlerts = (page.failedAlerts || 0) + 1;
+              await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 503,
+                responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from('{}').toString('base64') });
+              return;
+            }
             if (fixtureOptions.delayMs && page.alertsRequests === 1) await delay(fixtureOptions.delayMs);
             page.alertsReceivedAt = Date.now();
           }
@@ -277,6 +283,31 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       await waitFor(async () => await value(ledgerReader.client, '__bosunMv3Probe.listeners()', restoredContext) === nativeListeners,
         'ledger listener resources after resume');
     }
+    const ledgerPeer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-peer=1`, true, { payload: slowPayload });
+    await isolated(ledgerPeer, ledgerId);
+    await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'peer snapshot before failure');
+    ledgerReader.failAlerts = true; ledgerPeer.failAlerts = true;
+    await ledgerReader.client.send('Page.bringToFront');
+    // После BFCache допускаем штатные lease 12s, poll 4s и retries; частоту запросов не меняем.
+    try {
+      await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("ошибка обновления")'),
+        'a real failed poll must invalidate Note freshness without new polling', 20000);
+      await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("ошибка обновления")'),
+        'native BroadcastChannel must invalidate follower freshness', 20000);
+    } catch (error) {
+      throw Error(error.message + JSON.stringify({ requests: ledgerReader.alertsRequests, failed: ledgerReader.failedAlerts || 0,
+        state: await value(ledgerReader.client, '({visibility:document.visibilityState,notice:document.querySelector("#bosun-new-alerts-notice")?.textContent})') }));
+    }
+    assert.ok(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'));
+    assert.ok((ledgerReader.failedAlerts || 0) + (ledgerPeer.failedAlerts || 0) >= 3, 'Freshness must follow the real failed retry sequence');
+    assert.ok(!ledgerReader.failedAlerts || !ledgerPeer.failedAlerts, 'The follower must learn the failure without its own failed polling');
+    ledgerReader.failAlerts = false; ledgerPeer.failAlerts = false;
+    await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'),
+      'a new successful receipt must restore observed status');
+    assert.equal(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'), false);
+    await ledgerPeer.client.send('Page.bringToFront');
+    await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1"'), 'peer recovery when visible');
+    assert.deepEqual(ledgerPeer.errors, []); await closePage(ledgerPeer);
     assert.deepEqual(workerErrors, []); assert.deepEqual(ledgerReader.errors, []);
     await closePage(ledgerReader); await closePage(ledgerStorage);
     await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);
