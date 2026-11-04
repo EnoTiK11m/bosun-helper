@@ -20,6 +20,7 @@
       sourceVersion: snapshotState.alertsPayloadApplyVersion,
       markerGeneration: snapshotState.alertMarkerIndexGeneration + 1,
       observedAt: options?.noteObservedAt,
+      requestStartedAt: options?.noteRequestStartedAt,
       completeResponse: noteResponseComplete === true
     });
     const helpers = {

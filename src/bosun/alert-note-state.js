@@ -34,6 +34,10 @@
       const previous = latest;
       const observedAt = Number.isFinite(metadata.observedAt) ? metadata.observedAt
         : previous && payload === latestPayload && previous.sourceVersion === metadata.sourceVersion ? previous.observedAt : now();
+      let requestStartedAt = metadata.requestStartedAt;
+      if (requestStartedAt === undefined && previous && payload === latestPayload && previous.sourceVersion === metadata.sourceVersion) {
+        requestStartedAt = previous.requestStartedAt;
+      }
       const candidates = { __proto__: null, NeedAck: new Map(), Acknowledged: new Map() }, rawEvidence = new WeakMap();
       const evidenceContext = Object.freeze({ completeResponse: metadata.completeResponse === true });
       const errors = {};
@@ -101,9 +105,13 @@
       const frozenCounts = Object.freeze(counts);
       if (Object.keys(errors).length) reportDiagnostics('note-state-read-failed',
         Object.entries(errors).map(([code, count]) => `${code}:${count}`).join(','));
-      const view = createView({ generation: currentGeneration, sourceVersion: metadata.sourceVersion,
+      const fields = { generation: currentGeneration, sourceVersion: metadata.sourceVersion,
         markerGeneration: metadata.markerGeneration, observedAt, complete, unknownCount, total,
-        errors: Object.freeze(errors), counts: frozenCounts }, records, byEntity, ids, unknown, isCurrent);
+        errors: Object.freeze(errors), counts: frozenCounts };
+      if (typeof requestStartedAt === 'number' && Number.isFinite(requestStartedAt) && requestStartedAt >= 0 && requestStartedAt <= observedAt) {
+        fields.requestStartedAt = requestStartedAt;
+      }
+      const view = createView(fields, records, byEntity, ids, unknown, isCurrent);
       if (readErrorAt !== null && Number.isFinite(metadata.observedAt) && observedAt > readErrorAt) readErrorAt = null;
       latest = view; latestPayload = payload;
       return view;

@@ -64,6 +64,24 @@ function testOmittedActions() {
   console.log('Omitted Actions passed (explicit full read, recovered severity, partial/error/identity guards and empty NeedAck).');
 }
 testOmittedActions();
+{
+  const owner = context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+    normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
+    getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
+    getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => 200 });
+  const value = payload([child(1, [])]);
+  const first = owner.update(value, { sourceVersion: 1, observedAt: 100, requestStartedAt: 50 });
+  assert.strictEqual(first.requestStartedAt, 50);
+  const rebuilt = owner.update(value, { sourceVersion: 1 });
+  assert.strictEqual(rebuilt.requestStartedAt, 50); assert.strictEqual(rebuilt.observedAt, 100);
+  assert.strictEqual(rebuilt.getById('id:1'), first.getById('id:1'));
+  assert.strictEqual(Object.hasOwn(owner.update(value, { sourceVersion: 2 }), 'requestStartedAt'), false);
+  assert.strictEqual(Object.hasOwn(owner.update(payload([child(1, [])]), { sourceVersion: 2 }), 'requestStartedAt'), false);
+  for (const requestStartedAt of [null, '50', -1, 201, NaN, Infinity]) {
+    assert.strictEqual(Object.hasOwn(owner.update(value, { observedAt: 200, requestStartedAt }), 'requestStartedAt'), false);
+  }
+  owner.clear(); assert.strictEqual(first.isCurrent(), false);
+}
 for (const [row, note] of [[child(1), 'unknown'], [child(1, []), 'absent'], [child(1, null), 'absent'],
   [child(1, [{ Type: 'Note' }]), 'present'], [child(1, [{ Type: 6 }]), 'present'],
   [child(1, [{ Type: 'Note', Cancelled: true }]), 'absent'], [child(1, [{}]), 'unknown'],

@@ -5,6 +5,7 @@
     const {
       fetchSnapshot,
       getSnapshotFetchedAt = () => Date.now(),
+      getSnapshotRequestStartedAt = () => null,
       applySnapshot,
       isVisible = () => document.visibilityState !== 'hidden',
       reportDiagnostics = () => {},
@@ -56,6 +57,13 @@
     let activeFetchController = null;
     let activeRefreshContext = null;
 
+    function readTimingMetadata(snapshot) {
+      const value = snapshot?.requestStartedAt;
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 &&
+        typeof snapshot.fetchedAt === 'number' && Number.isFinite(snapshot.fetchedAt) && value <= snapshot.fetchedAt
+        ? { requestStartedAt: value } : {};
+    }
+
     function abortActiveFetch() {
       try { activeFetchController?.abort?.(); } catch (_) {}
       activeFetchController = null;
@@ -87,7 +95,8 @@
       applySnapshot(snapshot.payload, {
         source: 'follower',
         reason: 'visibility-buffer',
-        fetchedAt
+        fetchedAt,
+        ...readTimingMetadata(snapshot)
       });
       if (lastReadError) reportDiagnostics('refresh-coordinator-peer-fetch-failed', 'snapshot-unavailable');
       return true;
@@ -241,8 +250,12 @@
           fetchedAt: getSnapshotFetchedAt(payload),
           payload
         };
+        const requestStartedAt = getSnapshotRequestStartedAt(payload);
+        if (typeof lastSnapshot.fetchedAt === 'number' && Number.isFinite(lastSnapshot.fetchedAt) &&
+          typeof requestStartedAt === 'number' && Number.isFinite(requestStartedAt) &&
+          requestStartedAt >= 0 && requestStartedAt <= lastSnapshot.fetchedAt) lastSnapshot.requestStartedAt = requestStartedAt;
         lastSnapshotGeneration = expectedGeneration;
-        applySnapshot(payload, { source: 'leader', reason, fetchedAt: lastSnapshot.fetchedAt });
+        applySnapshot(payload, { source: 'leader', reason, fetchedAt: lastSnapshot.fetchedAt, ...readTimingMetadata(lastSnapshot) });
         if (!fallbackMode && !post(lastSnapshot)) {
           enterFallback(new Error('refresh snapshot channel unavailable'));
           return;
@@ -370,6 +383,10 @@
       if (!Number.isInteger(message.seq) || message.seq <= 0) return false;
       const fetchedAt = Number(message.fetchedAt);
       if (!Number.isFinite(fetchedAt) || fetchedAt > Date.now() + 5000) return false;
+      if (Object.prototype.hasOwnProperty.call(message, 'requestStartedAt') &&
+        (type !== 'snapshot' || typeof message.fetchedAt !== 'number' ||
+          typeof message.requestStartedAt !== 'number' || !Number.isFinite(message.requestStartedAt) ||
+          message.requestStartedAt < 0 || message.requestStartedAt > fetchedAt)) return false;
       if (Date.now() - fetchedAt > Math.max(hiddenPollMs * 2, 60000)) return false;
       const lease = await readLease();
       return validLease(lease) &&
@@ -408,7 +425,8 @@
           deferredFollowerSnapshot = null;
           applySnapshot(message.payload, {
             source: 'follower',
-            fetchedAt: message.fetchedAt
+            fetchedAt: message.fetchedAt,
+            ...readTimingMetadata(message)
           });
           return;
         }

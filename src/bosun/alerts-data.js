@@ -10,6 +10,23 @@
     // Оставляем достаточный запас, ограничивая рост памяти при некорректном ответе
     // сервера и пропуская обычные снимки алертов.
     const MAX_ALERTS_RESPONSE_CHARS = 64 * 1024 * 1024;
+    const readTimings = new WeakMap();
+
+    function readClock() {
+      try { const value = Date.now(); return Number.isFinite(value) && value >= 0 ? value : null; }
+      catch (_) { return null; }
+    }
+
+    function rememberReadTiming(payload, requestStartedAt) {
+      const receivedAt = readClock();
+      if (payload && typeof payload === 'object' && Number.isFinite(requestStartedAt) &&
+        Number.isFinite(receivedAt) && receivedAt >= requestStartedAt) {
+        readTimings.set(payload, Object.freeze({ requestStartedAt, receivedAt }));
+      }
+      return payload;
+    }
+
+    function getReadTiming(payload) { return readTimings.get(payload) || null; }
 
     function isOlderThanThreshold(agoValue) {
       if (!agoValue) return false;
@@ -496,6 +513,8 @@
         : null;
 
       try {
+        const requestStartedAt = readClock();
+        const received = payload => externalSignal?.aborted || timedOut ? payload : rememberReadTiming(payload, requestStartedAt);
         const resp = await fetch('/api/alerts?filter=', {
           method: 'GET',
           credentials: 'same-origin',
@@ -509,9 +528,9 @@
         }
 
         ensureResponseSizeAllowed(resp.headers?.get?.('content-length'));
-        if (typeof resp.text !== 'function') return await resp.json();
+        if (typeof resp.text !== 'function') return received(await resp.json());
         const text = await readBoundedResponseText(resp);
-        return JSON.parse(text);
+        return received(JSON.parse(text));
       } catch (err) {
         if (err?.name === 'AbortError') {
           if (externalSignal?.aborted && !timedOut) throw createAbortError();
@@ -532,10 +551,12 @@
         const xhr = new XMLHttpRequest();
         const externalSignal = options.signal;
         let settled = false;
+        let requestStartedAt = null;
         const finish = (callback, value) => {
           if (settled) return;
           settled = true;
           externalSignal?.removeEventListener?.('abort', onExternalAbort);
+          if (callback === resolve) rememberReadTiming(value, requestStartedAt);
           callback(value);
         };
         const onExternalAbort = () => {
@@ -586,6 +607,7 @@
           xhr.withCredentials = true;
           xhr.timeout = timeoutMs;
           xhr.setRequestHeader('Accept', 'application/json');
+          requestStartedAt = readClock();
           xhr.send();
         } catch (error) {
           finish(reject, error);
@@ -635,6 +657,7 @@
       rebuildAlertDataIndex,
       fetchAlertsDataViaFetch,
       fetchAlertsDataViaXHR,
+      getReadTiming,
       isRetryableError,
       fetchAlertsDataWithRetry
     };

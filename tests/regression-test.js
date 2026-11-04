@@ -180,6 +180,7 @@ function createCoordinatorTab(name, clock, shared, options = {}) {
     },
     applySnapshot(payload, metadata) { applied.push({ payload, metadata }); },
     reportDiagnostics: options.reportDiagnostics,
+    getSnapshotRequestStartedAt: options.getSnapshotRequestStartedAt,
     visiblePollMs: 100,
     hiddenPollMs: 500,
     leaseMs: 240,
@@ -257,6 +258,38 @@ async function testFollowerReadErrors() {
   assert.equal(initialErrors.length, 1, 'Joining followers must learn an error even before the first successful snapshot');
   assert.equal(initialFollower.fetchCount, 0);
   initialFollower.coordinator.stop(); initialLeader.coordinator.stop(); await initialClock.advance(0);
+}
+
+async function testCoordinatorReadTiming() {
+  const clock = createFakeClock(), shared = createSharedCoordination(clock);
+  const leader = createCoordinatorTab('timed-leader', clock, shared, { getSnapshotRequestStartedAt: () => clock.now - 50 });
+  leader.coordinator.start(); await clock.advance(0);
+  await flushMicrotasks(); await clock.advance(0);
+  assert.strictEqual(leader.applied.at(-1).metadata.requestStartedAt, clock.now - 50);
+  const follower = createCoordinatorTab('timed-peer', clock, shared);
+  follower.coordinator.start(); await clock.advance(0);
+  await flushMicrotasks(); await clock.advance(0);
+  assert.strictEqual(follower.applied.at(-1).metadata.requestStartedAt, leader.applied.at(-1).metadata.requestStartedAt);
+  const monitor = new shared.BroadcastChannel(shared.openChannelNames[0]), messages = [];
+  monitor.addEventListener('message', event => messages.push(event.data));
+  follower.setVisibility('hidden'); await clock.advance(100);
+  const snapshot = messages.filter(message => message.type === 'snapshot').at(-1), before = follower.applied.length;
+  follower.setVisibility('visible'); await clock.advance(0);
+  assert.strictEqual(follower.applied.length, before + 1);
+  assert.strictEqual(follower.applied.at(-1).metadata.requestStartedAt, snapshot.requestStartedAt);
+  const accepted = follower.applied.length;
+  for (const requestStartedAt of [undefined, null, '100', -1, NaN, Infinity, snapshot.fetchedAt + 1]) {
+    monitor.postMessage({ ...snapshot, seq: snapshot.seq + 10, requestStartedAt }); await clock.advance(0);
+    assert.strictEqual(follower.applied.length, accepted, 'Malformed timing must not qualify a read');
+  }
+  monitor.postMessage({ ...snapshot, seq: snapshot.seq + 10, fetchedAt: String(snapshot.fetchedAt) }); await clock.advance(0);
+  assert.strictEqual(follower.applied.length, accepted, 'Timing evidence requires numeric start and receipt');
+  const legacy = { ...snapshot, seq: snapshot.seq + 11 }; delete legacy.requestStartedAt;
+  monitor.postMessage(legacy); await clock.advance(0);
+  assert.strictEqual(follower.applied.length, accepted + 1);
+  assert.strictEqual(Object.hasOwn(follower.applied.at(-1).metadata, 'requestStartedAt'), false);
+  follower.coordinator.stop(); leader.coordinator.stop(); monitor.close(); await clock.advance(0);
+  assert.strictEqual(shared.openChannelCount, 0);
 }
 
 async function testHiddenFollowerDefersSnapshotsUntilVisible() {
@@ -841,6 +874,39 @@ async function testAlertsDataBoundsAndAbort() {
   controller.abort();
   await assert.rejects(pending, (error) => error?.name === 'AbortError');
   assert.strictEqual(fetchCalls, 3, 'Lifecycle abort must not be retried');
+}
+
+async function testAlertsReadTiming() {
+  let clock = 100, attempt = 0;
+  class Clock extends Date { static now() { return clock; } }
+  const context = { Date: Clock, AbortController, setTimeout, clearTimeout,
+    fetch: async () => { attempt++; if (attempt === 1) { clock = 200; return { ok: false, status: 503 }; }
+      clock = 300; return { ok: true, headers: { get: () => null }, text: async () => { clock = 350; return '{}'; } }; } };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'src/bosun/alerts-data.js'), 'utf8'), context);
+  const api = context.BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+  const body = await api.fetchAlertsDataWithRetry({ retryDelayMs: 0 });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(api.getReadTiming(body))), { requestStartedAt: 200, receivedAt: 350 });
+  assert.ok(Object.isFrozen(api.getReadTiming(body)));
+  assert.strictEqual(api.getReadTiming({}), null); assert.strictEqual(api.getReadTiming(null), null);
+  clock = 400; context.fetch = async () => ({ ok: true, headers: { get: () => null }, json: async () => { clock = 450; return { json: true }; } });
+  const json = await api.fetchAlertsDataViaFetch();
+  assert.strictEqual(api.getReadTiming(json).requestStartedAt, 400);
+  assert.strictEqual(api.getReadTiming(json).receivedAt, 450);
+  clock = 500; context.fetch = async () => ({ ok: true, headers: { get: () => null }, text: async () => { clock = 499; return '{}'; } });
+  assert.strictEqual(api.getReadTiming(await api.fetchAlertsDataViaFetch()), null);
+  let xhr;
+  context.XMLHttpRequest = class { constructor() { xhr = this; } open() {} setRequestHeader() {}
+    send() { clock = 650; this.status = 200; this.responseText = '{}'; this.onload(); } abort() { this.onabort(); } };
+  clock = 600; const xbody = await api.fetchAlertsDataViaXHR();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(api.getReadTiming(xbody))), { requestStartedAt: 600, receivedAt: 650 });
+  const controller = new AbortController();
+  context.XMLHttpRequest.prototype.send = function () {};
+  const pending = api.fetchAlertsDataViaXHR({ signal: controller.signal }); controller.abort();
+  await assert.rejects(pending, error => error.name === 'AbortError');
+  const lateBody = {}; context.JSON = { parse: () => lateBody };
+  xhr.status = 200; xhr.responseText = '{}'; xhr.onload();
+  assert.strictEqual(api.getReadTiming(lateBody), null, 'Late XHR load must not create accepted read evidence after abort');
+  assert.strictEqual(api.getReadTiming(xbody).requestStartedAt, 600);
 }
 
 function createAlertsDataIndexApi() {
@@ -2780,11 +2846,13 @@ async function testGrafanaFocusedEditorDoesNotOverwriteUnknownPartialDelete() {
   await testGrafanaRejectsTargetRouteDrift();
   await testRefreshCoordinatorRejoinTracksRotatedToken();
   await testFollowerReadErrors();
+  await testCoordinatorReadTiming();
   await testHiddenFollowerDefersSnapshotsUntilVisible();
   await testHiddenFollowerRejectsSnapshotFromExpiredLeader();
   await testCoordinatorStopAbortsActiveFetch();
   await testSoundUnlockAndNotificationRacesRestoreMuteState();
   await testAlertsDataBoundsAndAbort();
+  await testAlertsReadTiming();
   testAlertsDataRejectsAmbiguousChildIdentities();
   await testRefreshCoordinatorResumesFromBfcache();
   await testVisibleFollowerImmediatelyTakesLeadership();

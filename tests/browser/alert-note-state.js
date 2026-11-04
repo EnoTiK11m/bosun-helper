@@ -65,9 +65,11 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       const readsBeforeFull = reads;
       const fullPayload = JSON.parse(JSON.stringify(payload));
       for (const row of fullPayload.Groups.NeedAck[0].Children) row.State.AlertKey = row.AlertKey;
-      hooks.applyAlertsPayload(fullPayload, { source: 'follower', fetchedAt: win.Date.now() });
+      const requestStartedAt = win.Date.now() - 10;
+      hooks.applyAlertsPayload(fullPayload, { source: 'follower', fetchedAt: win.Date.now(), requestStartedAt });
       const full = { ...facts(), complete: hooks.alertNoteSnapshotForTest().complete, reads: reads - readsBeforeFull };
       hooks.rebuildAlertDataIndex(fullPayload);
+      const localReadStart = hooks.alertNoteSnapshotForTest().requestStartedAt === requestStartedAt;
       const localRebuild = hooks.alertNoteSnapshotForTest().getById('id:3').note;
       const incompletePayload = JSON.parse(JSON.stringify(fullPayload)); incompletePayload.Groups.NeedAck.push(null);
       hooks.applyAlertsPayload(incompletePayload, { source: 'follower', fetchedAt: win.Date.now() });
@@ -76,7 +78,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       const empty = facts();
       win.history.pushState({}, '', '/action?type=note'); hooks.handleRouteChange();
       return { firstFacts, secondFacts, partial, firstReads, reads: readsBeforeFull, legacyReads, writes, requests,
-        full, localRebuild, structuralPartial, empty,
+        full, localRebuild, localReadStart, structuralPartial, empty,
         references, stableRecord, stale: !first.isCurrent(), partialComplete: partialView.complete,
         cleared: hooks.alertNoteSnapshotForTest() === null };
     } finally { frame.remove(); }
@@ -95,6 +97,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
   assert.equal(result.full.notice, 'Новые алерты: Warn: 32'); assert.equal(result.full.dataStatus, '');
   assert.equal(result.full.warning, 32); assert.equal(result.full.note, 16);
   assert.equal(result.localRebuild, 'absent'); assert.equal(result.structuralPartial, 'unknown');
+  assert.equal(result.localReadStart, true);
   assert.equal(result.empty.notice, ''); assert.equal(result.empty.dataStatus, '');
   const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js'].map(readTestScript);
   const setupGc = function () {
@@ -136,6 +139,22 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     assert.deepEqual(await alive(), [false, false, false, false, true].map(value => ({ payload: value, child: value })));
     await evaluate(client, '__noteGcFrame.contentWindow.__noteGc.owner.clear()'); await collect();
     assert.deepEqual(await alive(), Array(5).fill({ payload: false, child: false }), 'Old views must not retain raw payloads after cleanup');
+    await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((async function () {
+      const api = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 }), refs = [];
+      let sequence = 0;
+      globalThis.fetch = async () => ({ ok: true, headers: { get: () => null }, json: async () => ({ synthetic: sequence++ }) });
+      globalThis.__readTimingGc = { api, refs, pinned: null };
+      async function one(index) {
+        const body = await api.fetchAlertsDataViaFetch();
+        if (!api.getReadTiming(body)) throw Error('Missing real read timing');
+        refs.push(new WeakRef(body)); if (index === 1) __readTimingGc.pinned = body;
+      }
+      for (let index = 0; index < 4; index++) await one(index);
+    }).toString())} + ')()')`);
+    const timingAlive = () => evaluate(client, '__noteGcFrame.contentWindow.__readTimingGc.refs.map(ref => Boolean(ref.deref()))');
+    await collect(); assert.deepEqual(await timingAlive(), [false, true, false, false]);
+    await evaluate(client, '__noteGcFrame.contentWindow.__readTimingGc.pinned = null; void 0');
+    await collect(); assert.deepEqual(await timingAlive(), [false, false, false, false], 'Read timing owner must not retain completed response payloads');
   } finally { await evaluate(client, '__noteGcFrame.remove(); delete globalThis.__noteGcFrame'); }
   console.log('Shared Note state Chromium passed (48 rows/unknown, same view, one scan, follower read-only, mutation/reorder and cleanup).');
 };

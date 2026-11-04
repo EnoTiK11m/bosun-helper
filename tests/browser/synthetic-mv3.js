@@ -226,6 +226,22 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       'native F5 fresh prime must replace the provisional cache');
     assert.equal(slow.alertsRequests, 1, 'F5 cache restoration must not add polling');
     assert.deepEqual(slow.errors, []); await closePage(slow);
+    const timing = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=note`, true, { payload: slowPayload, delayMs: 50 });
+    const timingContext = await isolated(timing, slowId);
+    const readWindows = await value(timing.client, `(async () => {
+      const api = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 }), results = [];
+      for (const method of ['fetchAlertsDataViaFetch', 'fetchAlertsDataViaXHR']) {
+        const before = Date.now(), body = await api[method](), receipt = api.getReadTiming(body), after = Date.now();
+        results.push({ before, after, ...receipt, frozen: Object.isFrozen(receipt) });
+      }
+      return results;
+    })()`, timingContext);
+    for (const window of readWindows) {
+      assert.ok(window.before <= window.requestStartedAt && window.requestStartedAt <= window.receivedAt && window.receivedAt <= window.after);
+      assert.equal(window.frozen, true);
+    }
+    assert.equal(timing.alertsRequests, 2, 'Only the two explicit transport checks may read the API on an action page');
+    assert.deepEqual(timing.errors, []); await closePage(timing);
     const actionlessPayload = JSON.parse(JSON.stringify(slowPayload));
     delete actionlessPayload.Groups.NeedAck[0].Children[0].State.Actions;
     actionlessPayload.Groups.NeedAck[0].Children[0].State.CurrentStatus = 'Normal';

@@ -343,6 +343,7 @@
   const refreshCoordinatorApi = globalThis.BosunHelperRefreshCoordinator?.createRefreshCoordinator?.({
     fetchSnapshot: (options) => consumeAlertsPayload(options),
     getSnapshotFetchedAt: payload => alertPayloadReceiptTimes.get(payload) ?? Date.now(),
+    getSnapshotRequestStartedAt: payload => alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt ?? null,
     applySnapshot: (payload, metadata) => applyAlertsPayload(payload, metadata),
     isVisible: () => document.visibilityState !== 'hidden',
     shouldRun: () => isDashboardEnhancementsPage(),
@@ -2645,7 +2646,8 @@
     snapshotState.latestAlertsPayload = payload;
     snapshotState.latestAlertsTrackerOwner = false;
     snapshotState.alertsPayloadApplyVersion += 1;
-    rebuildAlertDataIndex(payload, { skipGrafanaQueryIndex: true, noteObservedAt: entry.receivedAt });
+    rebuildAlertDataIndex(payload, { skipGrafanaQueryIndex: true, noteObservedAt: entry.receivedAt,
+      noteRequestStartedAt: alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt });
     applyNeedsAckMarkersFromData();
     if (isFeatureEnabled('visualNewAlertNotifications')) newAlertTrackerApi?.refreshPresentation?.();
   }
@@ -2717,7 +2719,8 @@
     });
     refreshRuleGraphDefinitions(payload);
     rebuildAlertDataIndex(payload, { noteObservedAt: alertPayloadReceiptTimes.get(payload) ??
-      (Number.isFinite(metadata.fetchedAt) ? metadata.fetchedAt : Date.now()) });
+      (Number.isFinite(metadata.fetchedAt) ? metadata.fetchedAt : Date.now()),
+      noteRequestStartedAt: metadata?.requestStartedAt ?? alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt });
     persistAlertMarkerCacheToSession();
     const trackerOwner = metadata?.source !== 'follower';
     const previousTrackerPermission = newAlertTrackerMutationAllowed;
