@@ -23,6 +23,47 @@ assert.equal(data.rebuildAlertDataIndex(payload([child(1)]), helpers).childOldNo
   'Missing Actions was treated as confirmed absence of Note');
 
 const evidence = row => JSON.parse(JSON.stringify(data.getEntityNoteEvidence(row)));
+function testOmittedActions() {
+  const row = status => { const value = child(101, undefined, status); value.State.AlertKey = value.AlertKey; return value; };
+  const create = () => context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+    normalizeChildren: value => value == null ? [] : Array.isArray(value) ? value : [value],
+    getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+    getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly,
+    now: () => 1234 });
+  for (const status of ['Warning', 'Critical', 'Unknown', 'Normal', 'OK']) {
+    const value = row(status);
+    assert.equal(data.getEntityNoteEvidence(value).note, 'unknown');
+    assert.equal(data.getEntityNoteEvidence(value, { completeResponse: 'true' }).note, 'unknown');
+    assert.equal(data.getEntityNoteEvidence(value, { completeResponse: true }).note, 'absent', status);
+    const owner = create();
+    assert.equal(owner.update(payload([value])).getById('id:101').note, 'unknown');
+    const full = owner.update(payload([value]), { completeResponse: true });
+    assert.equal(full.getById('id:101').note, 'absent'); assert.equal(full.complete, true); assert.equal(full.total, 1);
+    assert.equal(full.counts[status === 'Normal' || status === 'OK' ? 'normal' : status.toLowerCase()], 1);
+    const partial = owner.update({ Groups: { NeedAck: [{ Children: [value, null] }] } }, { completeResponse: true });
+    assert.equal(partial.getById('id:101').note, 'unknown'); assert.equal(partial.complete, false);
+    const malformedSection = owner.update({ Groups: { NeedAck: [{ Children: [value] }], Acknowledged: {} } }, { completeResponse: true });
+    assert.equal(malformedSection.getById('id:101').note, 'unknown');
+    assert.equal(owner.update(payload([value, value]), { completeResponse: true }).getById('id:101').note, 'unknown');
+    assert.equal(owner.update({ Groups: { NeedAck: [] } }, { completeResponse: true }).complete, true);
+  }
+  for (const change of [value => value.State.Actions = {}, value => value.State.Actions = [null],
+    value => value.State.Actions = [{ Type: 'future-action' }], value => value.State.AlertKey = 'synthetic.other{}',
+    value => delete value.State.Id, value => delete value.State.CurrentStatus]) {
+    const value = row('Warning'); change(value);
+    assert.equal(data.getEntityNoteEvidence(value, { completeResponse: true }).note, 'unknown');
+  }
+  const rich = row('Warning'); Object.assign(rich.State, { Start: '2026-01-01T00:00:00Z', Events: [{ Status: 'warning' }], NeedAck: true, Open: true });
+  assert.equal(data.getEntityNoteEvidence(rich).note, 'unknown', 'Rich fields alone do not prove a full server response');
+  const historicalAck = row('Warning'); historicalAck.State.LastAction = { Type: 'Ack' };
+  assert.equal(data.getEntityNoteEvidence(historicalAck, { completeResponse: true }).note, 'absent');
+  for (const actions of [[], null, [{ Type: 'Note' }], [{ Type: 'Note', Cancelled: true }]]) {
+    const value = row('Warning'); value.State.Actions = actions;
+    assert.equal(data.getEntityNoteEvidence(value, { completeResponse: true }).note, data.getEntityNoteEvidence(value).note);
+  }
+  console.log('Omitted Actions passed (explicit full read, recovered severity, partial/error/identity guards and empty NeedAck).');
+}
+testOmittedActions();
 for (const [row, note] of [[child(1), 'unknown'], [child(1, []), 'absent'], [child(1, null), 'absent'],
   [child(1, [{ Type: 'Note' }]), 'present'], [child(1, [{ Type: 6 }]), 'present'],
   [child(1, [{ Type: 'Note', Cancelled: true }]), 'absent'], [child(1, [{}]), 'unknown'],

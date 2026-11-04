@@ -214,6 +214,14 @@ function runCacheAdapterContract(source) {
 function runRebuildContract(source) {
   const records = [];
   {
+    const h = createHarness(source), payload = { id: 'null-metadata' };
+    assert.throws(() => h.api.applyAlertsPayload(payload, null), /fetchedAt/);
+    assert.strictEqual(h.api.read().latestAlertsPayload, payload);
+    assert.strictEqual(h.api.read().alertsPayloadApplyVersion, 1);
+    assert.strictEqual(h.api.read().alertMarkerIndexGeneration, 0);
+    h.assertReferences();
+  }
+  {
     let api; const seen = [], samples = [];
     const h = createHarness(source, { configureContext(context) {
       context.BosunHelperPriorityAlerts.getRuleAlertName = () => 'synthetic';

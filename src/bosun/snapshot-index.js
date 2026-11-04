@@ -2,7 +2,7 @@
   'use strict';
 
   function rebuildAlertDataIndex(payload, options, {
-    snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils, alertNoteStateApi, requireNoteState,
+    snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils, alertNoteStateApi, requireNoteState, noteResponseComplete,
     buildChildMarkerKeyFromData, buildGroupMarkerKeyFromData, hasStrongChildMarkerIdentityFromData,
     isFeatureEnabled, getSettingsSnapshot, rebuildGrafanaQueryIndex, Map, Set
   }) {
@@ -19,7 +19,8 @@
     const noteSnapshot = alertNoteStateApi?.update(payload, {
       sourceVersion: snapshotState.alertsPayloadApplyVersion,
       markerGeneration: snapshotState.alertMarkerIndexGeneration + 1,
-      observedAt: options?.noteObservedAt
+      observedAt: options?.noteObservedAt,
+      completeResponse: noteResponseComplete === true
     });
     const helpers = {
       buildChildMarkerKeyFromData,

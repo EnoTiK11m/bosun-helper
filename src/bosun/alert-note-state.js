@@ -35,6 +35,7 @@
       const observedAt = Number.isFinite(metadata.observedAt) ? metadata.observedAt
         : previous && payload === latestPayload && previous.sourceVersion === metadata.sourceVersion ? previous.observedAt : now();
       const candidates = { __proto__: null, NeedAck: new Map(), Acknowledged: new Map() }, rawEvidence = new WeakMap();
+      const evidenceContext = Object.freeze({ completeResponse: metadata.completeResponse === true });
       const errors = {};
       let complete = Array.isArray(payload?.Groups?.NeedAck);
       const failed = code => { complete = false; errors[code] = (errors[code] || 0) + 1; };
@@ -47,7 +48,7 @@
         catch (_) { failed('identity'); return; }
         try {
           evidence = rawEvidence.get(entity);
-          if (!evidence) { evidence = readEvidence(entity); rawEvidence.set(entity, evidence || unknown); }
+          if (!evidence) { evidence = readEvidence(entity, evidenceContext); rawEvidence.set(entity, evidence || unknown); }
         } catch (_) { evidence = { ...unknown, reason: 'read-error' }; failed('evidence'); }
         try { severity = singleton ? getGroupSeverity(entity) : getSeverity(entity, group); }
         catch (_) { failed('severity'); }
@@ -72,13 +73,15 @@
           else for (const child of children) add(child, group, section, false);
         }
       }
+      const responseComplete = complete;
       const records = { __proto__: null, NeedAck: new Map(), Acknowledged: new Map() };
       const byEntity = { __proto__: null, NeedAck: new WeakMap(), Acknowledged: new WeakMap() }, ids = new Set();
       const counts = { warning: 0, critical: 0, unknown: 0 };
       let unknownCount = 0, total = 0;
       for (const section of ['NeedAck', 'Acknowledged']) for (const [identity, members] of candidates[section]) {
         const first = members[0], ambiguous = members.length !== 1;
-        const evidence = ambiguous ? { ...unknown, reason: 'ambiguous-identity' } : first.evidence;
+        const evidence = ambiguous ? { ...unknown, reason: 'ambiguous-identity' }
+          : first.evidence.omittedActions && !responseComplete ? { ...unknown, reason: 'partial-response' } : first.evidence;
         const note = ['present', 'absent'].includes(evidence.note) ? evidence.note : 'unknown';
         const severity = ['warning', 'critical', 'normal'].includes(first.severity) ? first.severity : 'unknown';
         const hasUserComment = note === 'present' && evidence.hasUserComment === true;

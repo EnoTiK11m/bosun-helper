@@ -105,7 +105,7 @@
       return isActiveUserNote(action);
     }
 
-    function getEntityNoteEvidence(entity) {
+    function getEntityNoteEvidence(entity, options = {}) {
       const own = (value, key) => value && Object.prototype.hasOwnProperty.call(value, key);
       const state = (own(entity, 'State') ? entity.State : own(entity, 'state') ? entity.state : null) || {};
       let history = false, malformed = false, present = false, userComment = false;
@@ -141,8 +141,18 @@
       }
       const lastAction = state.LastAction ?? state.lastAction ?? entity?.LastAction ?? entity?.lastAction;
       if (lastAction != null) inspect(lastAction, true);
-      const note = present ? 'present' : history && !malformed ? 'absent' : 'unknown';
-      return { note, hasUserComment: userComment, reason: note === 'unknown' ? malformed ? 'malformed-actions' : 'missing-history' : '' };
+
+      // Пропущенные Actions означают отсутствие Note только в полном серверном ответе.
+      // Поля самого алерта не подтверждают происхождение или полноту ответа.
+      const completeActionlessState = !history && !malformed && options?.completeResponse === true &&
+        own(entity, 'State') && Number.isSafeInteger(state.Id) && state.Id > 0 &&
+        typeof state.AlertKey === 'string' && state.AlertKey.trim().length > 0 &&
+        (entity?.AlertKey == null || entity.AlertKey === state.AlertKey) &&
+        typeof state.CurrentStatus === 'string' && /^(warning|critical|unknown|normal|ok)$/i.test(state.CurrentStatus);
+      const note = present ? 'present' : !malformed && (history || completeActionlessState) ? 'absent' : 'unknown';
+      const result = { note, hasUserComment: userComment, reason: note === 'unknown' ? malformed ? 'malformed-actions' : 'missing-history' : '' };
+      if (note === 'absent' && completeActionlessState) result.omittedActions = true;
+      return result;
     }
 
     function rebuildAlertDataIndex(payload, helpers, section = 'NeedAck') {

@@ -22,7 +22,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       const original = win.BosunSilenceHiderAlertsData.createAlertsData;
       win.BosunSilenceHiderAlertsData = { createAlertsData(options) {
         const api = original(options);
-        return { ...api, getEntityNoteEvidence(row) { reads++; return api.getEntityNoteEvidence(row); },
+        return { ...api, getEntityNoteEvidence(row, context) { reads++; return api.getEntityNoteEvidence(row, context); },
           hasNoteFromActions() { legacyReads++; throw Error('Independent tracker Note scan'); } };
       } };
       win.BosunHelperLocalConfig = { bosunHosts: ['not-current.invalid'] };
@@ -62,8 +62,21 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       const stableRecord = first.getById('id:3') === second.getById('id:3');
       hooks.applyAlertsPayload({ Groups: {} }, { source: 'follower' });
       const partial = facts(), partialView = hooks.alertNoteSnapshotForTest();
+      const readsBeforeFull = reads;
+      const fullPayload = JSON.parse(JSON.stringify(payload));
+      for (const row of fullPayload.Groups.NeedAck[0].Children) row.State.AlertKey = row.AlertKey;
+      hooks.applyAlertsPayload(fullPayload, { source: 'follower', fetchedAt: win.Date.now() });
+      const full = { ...facts(), complete: hooks.alertNoteSnapshotForTest().complete, reads: reads - readsBeforeFull };
+      hooks.rebuildAlertDataIndex(fullPayload);
+      const localRebuild = hooks.alertNoteSnapshotForTest().getById('id:3').note;
+      const incompletePayload = JSON.parse(JSON.stringify(fullPayload)); incompletePayload.Groups.NeedAck.push(null);
+      hooks.applyAlertsPayload(incompletePayload, { source: 'follower', fetchedAt: win.Date.now() });
+      const structuralPartial = hooks.alertNoteSnapshotForTest().getById('id:3').note;
+      hooks.applyAlertsPayload({ Groups: { NeedAck: [] } }, { source: 'follower', fetchedAt: win.Date.now() });
+      const empty = facts();
       win.history.pushState({}, '', '/action?type=note'); hooks.handleRouteChange();
-      return { firstFacts, secondFacts, partial, firstReads, reads, legacyReads, writes, requests,
+      return { firstFacts, secondFacts, partial, firstReads, reads: readsBeforeFull, legacyReads, writes, requests,
+        full, localRebuild, structuralPartial, empty,
         references, stableRecord, stale: !first.isCurrent(), partialComplete: partialView.complete,
         cleared: hooks.alertNoteSnapshotForTest() === null };
     } finally { frame.remove(); }
@@ -78,6 +91,11 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
   assert.equal(result.partial.warning, 48); assert.equal(result.partial.note, 0);
   for (const key of ['references', 'stableRecord', 'stale', 'cleared']) assert.equal(result[key], true, key);
   assert.equal(result.partialComplete, false);
+  assert.equal(result.full.complete, true); assert.equal(result.full.reads, 48);
+  assert.equal(result.full.notice, 'Новые алерты: Warn: 32'); assert.equal(result.full.dataStatus, '');
+  assert.equal(result.full.warning, 32); assert.equal(result.full.note, 16);
+  assert.equal(result.localRebuild, 'absent'); assert.equal(result.structuralPartial, 'unknown');
+  assert.equal(result.empty.notice, ''); assert.equal(result.empty.dataStatus, '');
   const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js'].map(readTestScript);
   const setupGc = function () {
       const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });

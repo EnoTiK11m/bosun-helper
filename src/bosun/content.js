@@ -284,7 +284,7 @@
     }
   }) || null;
   const alertNoteStateApi = globalThis.BosunHelperAlertNoteState?.createAlertNoteState?.({
-    readEvidence: entity => alertsDataApi?.getEntityNoteEvidence?.(entity) || { note: 'unknown', hasUserComment: false },
+    readEvidence: (entity, context) => alertsDataApi?.getEntityNoteEvidence?.(entity, context) || { note: 'unknown', hasUserComment: false },
     normalizeChildren: raw => sharedUtils?.normalizeNeedAckChildren?.(raw) ?? (raw == null ? [] : Array.isArray(raw) ? raw : [raw]),
     getChildStableKey: (child, group) => needAckSeverityApi?.needAckStableKey?.(child, group) || null,
     getGroupStableKey: group => needAckSeverityApi?.needAckGroupStableKey?.(group) || null,
@@ -2203,6 +2203,7 @@
     const result = snapshotIndexApi.rebuildAlertDataIndex(payload, options, {
       snapshotState, priorityApi, alertsDataApi, groupIdentityApi, needAckSeverityApi, sharedUtils, alertNoteStateApi,
       requireNoteState: true,
+      noteResponseComplete: alertPayloadReceiptTimes.has(payload),
       buildChildMarkerKeyFromData, buildGroupMarkerKeyFromData, hasStrongChildMarkerIdentityFromData,
       isFeatureEnabled, getSettingsSnapshot: () => settingsSnapshot, rebuildGrafanaQueryIndex, Map, Set
     });
@@ -2700,6 +2701,10 @@
   function applyAlertsPayload(payload, metadata = {}) {
     if (metadata?.source === 'follower') singleAlertAgeApi?.diagnostics?.received?.(payload, 'follower');
     if (!isDashboardEnhancementsPage()) return;
+    // Follower получает payload только после проверки lease/term/TTL координатором.
+    if (payload && typeof payload === 'object' && ['leader', 'follower'].includes(metadata?.source) && Number.isFinite(metadata.fetchedAt)) {
+      alertPayloadReceiptTimes.set(payload, metadata.fetchedAt);
+    }
     pendingPrimePresentation = null;
     const previousAlertsPayload = snapshotState.latestAlertsPayload;
     snapshotState.latestAlertsPayload = payload;

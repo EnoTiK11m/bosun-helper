@@ -225,8 +225,19 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true && !document.querySelector("[data-note-freshness=unverified]")'),
       'native F5 fresh prime must replace the provisional cache');
     assert.equal(slow.alertsRequests, 1, 'F5 cache restoration must not add polling');
-    assert.deepEqual(slow.errors, []);
-    const unknownPayload = JSON.parse(JSON.stringify(slowPayload)); delete unknownPayload.Groups.NeedAck[0].Children[0].State.Actions;
+    assert.deepEqual(slow.errors, []); await closePage(slow);
+    const actionlessPayload = JSON.parse(JSON.stringify(slowPayload));
+    delete actionlessPayload.Groups.NeedAck[0].Children[0].State.Actions;
+    actionlessPayload.Groups.NeedAck[0].Children[0].State.CurrentStatus = 'Normal';
+    const actionless = await createPage(`https://${CONFIG.bosunHosts[0]}/?actionless-note=1`, true, { payload: actionlessPayload });
+    await isolated(actionless, slowId);
+    await waitFor(() => value(actionless.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: OK: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
+      'A complete native API response without Actions must keep a recovered alert awaiting reaction');
+    assert.ok(actionless.alertsReceivedAt !== null);
+    assert.equal(await value(actionless.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon:not([data-note-freshness])"))'), true);
+    assert.equal(actionless.alertsRequests, 1, 'Missing Actions must not add requests');
+    assert.deepEqual(actionless.errors, []); await closePage(actionless);
+    const unknownPayload = JSON.parse(JSON.stringify(slowPayload)); unknownPayload.Groups.NeedAck[0].Children[0].State.Actions = {};
     const unknown = await createPage(`https://${CONFIG.bosunHosts[0]}/?unknown-note=1`, true, { payload: unknownPayload });
     await isolated(unknown, slowId);
     await waitFor(() => value(unknown.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("данные неполные")'),
@@ -235,19 +246,30 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon"))'), true);
     assert.deepEqual(unknown.errors, []);
     await closePage(unknown);
-    await closePage(slow); await closePage(slowStorage);
+    const empty = await createPage(`https://${CONFIG.bosunHosts[0]}/?empty-note=1`, true, { payload: { Groups: { NeedAck: [] } } });
+    await isolated(empty, slowId);
+    await waitFor(() => value(empty.client, 'document.querySelector("#bosun-new-alerts-notice")?.hidden === true && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
+      'Explicit empty NeedAck must not report incomplete data');
+    assert.ok(empty.alertsReceivedAt !== null); assert.deepEqual(empty.errors, []); await closePage(empty);
+    await closePage(slowStorage);
     await browser.send('Extensions.uninstall', { id: slowId }); installed.delete(slowId);
     const ledgerFixture = buildSyntheticExtension(root); fixtures.push(ledgerFixture);
+    const ledgerPayload = JSON.parse(JSON.stringify(slowPayload));
+    delete ledgerPayload.Groups.NeedAck[0].Children[0].State.Actions;
     const ledgerId = await load(ledgerFixture);
     const ledgerStorage = await createPage(`chrome-extension://${ledgerId}/mv3-host.html`, false);
     const versions = new Map(), workerErrors = [];
     ledgerStorage.client.events.set('ServiceWorker.workerVersionUpdated', [event => {
       for (const version of event.versions) versions.set(version.versionId, version);
     }]);
-    ledgerStorage.client.events.set('ServiceWorker.workerErrorReported', [() => workerErrors.push('worker-error')]);
+    ledgerStorage.client.events.set('ServiceWorker.workerErrorReported', [event => workerErrors.push({
+      message: String(event.errorMessage?.errorMessage || 'worker-error').slice(0, 300),
+      ledger: String(event.errorMessage?.sourceURL || '').startsWith(`chrome-extension://${ledgerId}/`),
+      line: event.errorMessage?.lineNumber, column: event.errorMessage?.columnNumber
+    })]);
     await ledgerStorage.client.send('ServiceWorker.enable');
     await value(ledgerStorage.client, `chrome.storage.local.set(${JSON.stringify({ ...seed, [visualKey]: true })}).then(()=>true)`);
-    const ledgerProducer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-producer=1`, true, { payload: slowPayload });
+    const ledgerProducer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-producer=1`, true, { payload: ledgerPayload });
     await isolated(ledgerProducer, ledgerId);
     const ledgerKey = 'bosunAlertNoteLedgerV1';
     await waitFor(() => value(ledgerStorage.client, `chrome.storage.local.get(${JSON.stringify(ledgerKey)}).then(v=>Boolean(v[${JSON.stringify(ledgerKey)}]?.entries?.length))`),
@@ -258,7 +280,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const worker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'running ledger worker');
     await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: worker.versionId });
     await waitFor(async () => versions.get(worker.versionId)?.runningStatus === 'stopped', 'stopped ledger worker');
-    const ledgerReader = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-reader=1`, true, { delayMs: 4050, payload: slowPayload });
+    const ledgerReader = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-reader=1`, true, { delayMs: 4050, payload: ledgerPayload });
     const ledgerContext = await isolated(ledgerReader, ledgerId);
     await waitFor(() => value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("Warn: 1")'),
       'cold tab must restore the ledger after worker restart');
@@ -286,7 +308,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       await waitFor(async () => await value(ledgerReader.client, '__bosunMv3Probe.listeners()', restoredContext) === nativeListeners,
         'ledger listener resources after resume');
     }
-    const ledgerPeer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-peer=1`, true, { payload: slowPayload });
+    const ledgerPeer = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-peer=1`, true, { payload: ledgerPayload });
     await isolated(ledgerPeer, ledgerId);
     await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'), 'peer snapshot before failure');
     ledgerReader.failAlerts = true; ledgerPeer.failAlerts = true;
@@ -308,12 +330,27 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       assert.equal(await value(tab.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1');
     }
     ledgerReader.failAlerts = false; ledgerPeer.failAlerts = false;
-    await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
-      'a new successful receipt must restore observed status');
+    const recoveryStarted = Date.now();
+    try {
+      await waitFor(() => value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
+        'a new successful receipt must restore observed status', 20000);
+    } catch (error) {
+      const diagnostics = await Promise.all([ledgerReader, ledgerPeer].map(async tab => ({ requests: tab.alertsRequests,
+        failed: tab.failedAlerts || 0, receivedAt: tab.alertsReceivedAt, elapsed: Date.now() - recoveryStarted,
+        state: await value(tab.client, '({visibility:document.visibilityState,status:document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent,hidden:document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden})') })));
+      throw Error(error.message + JSON.stringify(diagnostics));
+    }
+    assert.ok(Math.max(ledgerReader.alertsReceivedAt || 0, ledgerPeer.alertsReceivedAt || 0) >= recoveryStarted,
+      'Recovery must follow an actual successful HTTP response after the failure');
     assert.equal(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'), false);
     await ledgerPeer.client.send('Page.bringToFront');
     await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'), 'peer recovery when visible');
     assert.deepEqual(ledgerPeer.errors, []); await closePage(ledgerPeer);
+    // Следующий сценарий моделирует другой серверный snapshot того же origin.
+    // Предыдущий координатор не должен транслировать ему ответ из независимой fixture.
+    assert.deepEqual(ledgerReader.errors, []); await closePage(ledgerReader);
+    assert.ok(ledgerReader.closed && ledgerPeer.closed && ledgerProducer.closed);
+    await value(ledgerStorage.client, `chrome.storage.local.remove(${JSON.stringify(leaseKey)}).then(()=>true)`);
     const markerRows = Array.from({ length: 48 }, (_, i) => ({ Subject: 'same synthetic name',
       AlertKey: 'synthetic.native{node=n' + i + '}', State: { Id: i + 1, CurrentStatus: 'warning', Actions: i === 47 ? [] : [{ Type: 'Note' }] } }));
     const markerOptions = { delayMs: 1000, payload: { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: markerRows }], Acknowledged: [] } } };
@@ -327,8 +364,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'), '48-child native unknown group', 20000);
     assert.equal(await value(markers.client, 'document.querySelectorAll(".bosun-unknown-note-icon").length'), 0);
     assert.deepEqual(markers.errors, []); await closePage(markers);
-    assert.deepEqual(workerErrors, []); assert.deepEqual(ledgerReader.errors, []);
-    await closePage(ledgerReader); await closePage(ledgerStorage);
+    assert.deepEqual(workerErrors, []);
+    await closePage(ledgerStorage);
     await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);
     const missing = buildSyntheticExtension(root); fixtures.push(missing);
     fs.unlinkSync(path.join(missing.directory, 'src/shared/sound.js'));
