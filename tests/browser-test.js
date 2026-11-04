@@ -142,6 +142,7 @@ async function runBrowserAssertions(client, browserVersion) {
 
   await runGrafanaEditorHandoffScenarios({ client, handoffSource, grafanaPageSource, legacyFixtures, stateExprFallbackResult, expectedMergeQueries });
   await require('./browser/synthetic-mv3')({ browserVersion, root });
+  await require('./browser/note-action-native')({ browserVersion, root });
 }
 
 async function main() {

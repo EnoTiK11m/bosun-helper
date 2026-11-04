@@ -283,7 +283,13 @@
       return [raw];
     }
   }) || null;
+  const noteActionState = globalThis.BosunHelperNoteActionState?.createNoteActionState?.({
+    getIdentity: entity => alertsDataApi?.getNoteActionIdentity?.(entity),
+    readHistory: (entity, context) => alertsDataApi?.getNoteActionHistory?.(entity, context),
+    normalizeChildren: raw => sharedUtils?.normalizeNeedAckChildren?.(raw) ?? (raw == null ? [] : Array.isArray(raw) ? raw : [raw])
+  }) || null;
   const alertNoteStateApi = globalThis.BosunHelperAlertNoteState?.createAlertNoteState?.({
+    actionState: noteActionState,
     readEvidence: (entity, context) => alertsDataApi?.getEntityNoteEvidence?.(entity, context) || { note: 'unknown', hasUserComment: false },
     normalizeChildren: raw => sharedUtils?.normalizeNeedAckChildren?.(raw) ?? (raw == null ? [] : Array.isArray(raw) ? raw : [raw]),
     getChildStableKey: (child, group) => needAckSeverityApi?.needAckStableKey?.(child, group) || null,
@@ -638,7 +644,7 @@
       snapshotState.alertDataIndexReady = true;
       alertMarkersFromCache = true;
       alertMarkerCacheObservedAt = observedAt;
-      if (!hasNoteState) alertNoteStateApi?.clear();
+      if (!hasNoteState) alertNoteStateApi?.clear({ preserveActionContext: true });
       newAlertTrackerApi?.refreshPresentation?.();
     }
   });
@@ -991,7 +997,8 @@
     alertMarkerCacheApi.flushPending();
     noteLedgerClient?.stop();
     invalidatePrimePresentation();
-    alertNoteStateApi?.clear();
+    alertNoteStateApi?.captureActionContext();
+    alertNoteStateApi?.clear({ preserveActionContext: true });
     snapshotState.alertsPayloadApplyVersion += 1;
     ruleGraphLifecycleGeneration += 1;
     ruleGraphResolver?.stop?.();
@@ -1001,7 +1008,7 @@
     try { primedAlertsPayload?.controller?.abort?.(); } catch (_) {}
     primedAlertsPayload = null;
     rebuildAlertDataIndex({ Groups: {} });
-    alertNoteStateApi?.clear();
+    alertNoteStateApi?.clear({ preserveActionContext: true });
     singleAlertAgeApi?.clear?.();
     clearOwnedClass(PRIORITY_ROW_CLASS);
     snapshotState.alertDataIndexReady = false;
@@ -2269,7 +2276,14 @@
   function ensureChildStateIcon(panel, state) {
     const heading = getChildHeading(panel);
     const title = heading?.querySelector('.panel-title');
-    ensureStateIcon(title, state);
+    ensureStateIcon(title, state === 'pending' ? 'note' : state);
+    const icon = title?.querySelector(`.${HAS_NOTE_ICON_CLASS}`);
+    if (icon && state === 'pending') {
+      icon.dataset.noteReaction = 'pending';
+      icon.dataset.noteFreshness = 'unverified';
+      icon.title = 'Note отправлен; сохранение ещё не подтверждено';
+      icon.setAttribute('aria-label', icon.title);
+    } else if (icon) delete icon.dataset.noteReaction;
   }
 
   function ensureParentStateIcon(groupPanel, state) {
@@ -2319,6 +2333,16 @@
   function resolveChildState(panel, parentGroupPanel = null) {
     if (!getChildHeading(panel)) return 'none';
     const state = resolveChildIndexedState(panel, parentGroupPanel);
+    const id = getPanelIdFromHeading(getChildHeading(panel));
+    if (state && noteActionState?.hasPending(id) && getAlertNoteSnapshot()?.getById('id:' + id)?.reason !== 'ambiguous-identity') {
+      const parent = parentGroupPanel || findParentGroupPanelForChild(panel);
+      try {
+        const identity = groupIdentityApi?.read?.(parent);
+        const match = identity?.section === 'NeedAck' && identity.children?.find(row => row.id === id);
+        const reaction = match && noteActionState.status(match.id, match.key);
+        if (reaction?.type === 'note' && reaction.status === 'pending') return 'pending';
+      } catch (_) { reportDiagnostics('note-action-marker-failed'); }
+    }
     return state?.hasNote === true && alertNoteStateApi?.getReadStatus() !== 'error' ? 'note' : 'warning';
   }
   function resolveGroupStateFromDom(groupPanel) {
@@ -2571,7 +2595,7 @@
     alertMarkersFromCache = false;
     for (const map of Object.values(getAlertMarkerCacheMaps())) map.clear();
     snapshotState.alertDataIndexReady = false;
-    alertNoteStateApi?.clear({ preserveReadError: true });
+    alertNoteStateApi?.clear({ preserveReadError: true, preserveActionContext: true });
     getNeedsAckRoot()?.querySelectorAll(`.${OLD_NO_NOTE_ICON_CLASS}, .${HAS_NOTE_ICON_CLASS}`).forEach(icon => icon.remove());
     newAlertTrackerApi?.refreshPresentation?.();
     return true;
@@ -2923,11 +2947,23 @@
     restoreNeedAckSoundBaselineFromSession();
     restoreAlertMarkerCacheFromSession();
     void noteLedgerClient?.start();
+    globalThis.BosunHelperNoteActionObserver?.start(receipt => {
+      if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionState?.accept(receipt)) return;
+      if (isDashboardEnhancementsPage() && snapshotState.latestAlertsPayload) {
+        rebuildAlertDataIndex(snapshotState.latestAlertsPayload, { skipGrafanaQueryIndex: true });
+      }
+      if (isDashboardEnhancementsPage()) {
+        applyNeedsAckMarkersFromData();
+        newAlertTrackerApi?.refreshPresentation?.();
+      }
+    });
     window.addEventListener('pagehide', (event) => {
       startupLifecycle.suspended = true;
       if (event?.persisted !== true) {
         startupLifecycle.destroyed = true;
         startupLifecycle.followupPending = false;
+        globalThis.BosunHelperNoteActionObserver?.stop();
+        noteActionState?.clear();
       }
       if (startupLifecycle.followupTimer !== null) clearTimeout(startupLifecycle.followupTimer);
       startupLifecycle.followupTimer = null;

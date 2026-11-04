@@ -38,14 +38,15 @@ for (const [before, after] of BOSUN_EDGES) {
     scripts.splice(scripts.indexOf(after) + 1, 0, before);
   }, `reverse ${before} -> ${after}`);
 }
-for (let i = 0; i < 4; i++) {
+for (let i = 0; i < 6; i++) {
   rejects(m => { m.content_scripts[i].all_frames = true; }, `all_frames ${i}`);
   rejects(m => { m.content_scripts[i].run_at = i < 2 ? 'document_start' : 'document_end'; }, `run_at ${i}`);
-  rejects(m => { m.content_scripts[i].world = i === 2 ? 'ISOLATED' : 'MAIN'; }, `world ${i}`);
+  rejects(m => { m.content_scripts[i].world = i >= 2 && i % 2 === 0 ? 'ISOLATED' : 'MAIN'; }, `world ${i}`);
   rejects(m => { m.content_scripts[i].js.push(m.content_scripts[i].js[0]); }, `duplicate entry ${i}`);
 }
 rejects(m => m.content_scripts.reverse(), 'reverse entries');
 rejects(m => { [m.content_scripts[2], m.content_scripts[3]] = [m.content_scripts[3], m.content_scripts[2]]; }, 'reverse identity');
+rejects(m => { [m.content_scripts[4], m.content_scripts[5]] = [m.content_scripts[5], m.content_scripts[4]]; }, 'reverse action');
 rejects(m => m.content_scripts[2].js.push('config.js'), 'mixed identity entry');
 rejects(m => m.content_scripts[1].js.reverse(), 'config after Grafana');
 rejects(m => m.content_scripts.pop(), 'missing entry');
@@ -71,7 +72,7 @@ for (const name of captures) {
   const source = sources.get(name);
   if (source) for (const dependency of readCaptures(source)) captures.add(dependency);
 }
-for (const name of ['BosunHelperLocalConfig', 'BosunHelperGroupIdentity', 'BosunHelperSingleAlertAgeDiagnostics']) captures.delete(name);
+for (const name of ['BosunHelperLocalConfig', 'BosunHelperGroupIdentity', 'BosunHelperSingleAlertAgeDiagnostics', 'BosunHelperNoteActionObserver']) captures.delete(name);
 const provided = new Set(sources.keys());
 assert.deepEqual([...captures].sort(), [...provided].sort(), 'Captured providers and manifest contract must agree');
 console.log(`Manifest contract tests passed (${rejected} rejected mutations, independent reorder and capture coverage).`);

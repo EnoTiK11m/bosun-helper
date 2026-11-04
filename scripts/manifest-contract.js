@@ -13,6 +13,7 @@ const BOSUN_PROVIDERS = Object.freeze([
   'src/shared/diagnostics.js',
   'src/shared/sound.js',
   'src/bosun/alerts-data.js',
+  'src/bosun/note-action-state.js',
   'src/bosun/alert-note-state.js',
   'src/shared/note-ledger.js',
   'src/bosun/single-alert-age.js',
@@ -51,7 +52,9 @@ const BOSUN_EDGES = Object.freeze([
 ]);
 const IDENTITY = Object.freeze([
   Object.freeze(['src/bosun/group-identity-page.js', 'MAIN']),
-  Object.freeze(['src/bosun/group-identity.js', 'ISOLATED'])
+  Object.freeze(['src/bosun/group-identity.js', 'ISOLATED']),
+  Object.freeze(['src/bosun/note-action-page.js', 'MAIN']),
+  Object.freeze(['src/bosun/note-action-observer.js', 'ISOLATED'])
 ]);
 const LEDGER_WORKER = 'src/background/note-ledger-worker.js';
 const LEDGER_IMPORTS = Object.freeze(['config.js', 'src/bosun/alert-note-state.js', 'src/bosun/snapshot-state.js',
@@ -69,7 +72,7 @@ function validateManifestContract(manifest) {
   assert.equal(manifest.manifest_version, 3, 'Expected MV3');
   assert.deepEqual(manifest.background, { service_worker: LEDGER_WORKER }, 'Unexpected ledger worker');
   const entries = manifest.content_scripts;
-  assert.ok(Array.isArray(entries) && entries.length === 4, 'Expected four content entries');
+  assert.ok(Array.isArray(entries) && entries.length === 6, 'Expected six content entries');
   for (const entry of entries) {
     assert.ok(Array.isArray(entry.js), 'Content entry must declare scripts');
     assert.equal(new Set(entry.js).size, entry.js.length, 'Duplicate script in content entry');
@@ -102,6 +105,7 @@ function validateManifestContract(manifest) {
     return entries.indexOf(entry);
   });
   assert.ok(positions[0] < positions[1], 'MAIN identity guard must precede isolated bootstrap');
+  assert.ok(positions[2] < positions[3], 'MAIN action guard must precede isolated observer');
 }
 
 module.exports = { BOSUN_PROVIDERS, BOSUN_EDGES, LEDGER_WORKER, LEDGER_IMPORTS, validateLedgerWorker, validateManifestContract };

@@ -1,6 +1,8 @@
 {
   "manifest_version": 3,
-  "background": { "service_worker": "src/background/note-ledger-worker.js" },
+  "background": {
+    "service_worker": "src/background/note-ledger-worker.js"
+  },
   "name": "Bosun Helper",
   "version": "2.0.5",
   "description": "Браузерный плагин для дашборда Bosun, который снижает визуальный шум и ускоряет работу дежурного с алертами",
@@ -42,6 +44,7 @@
         "src/shared/diagnostics.js",
         "src/shared/sound.js",
         "src/bosun/alerts-data.js",
+        "src/bosun/note-action-state.js",
         "src/bosun/alert-note-state.js",
         "src/shared/note-ledger.js",
         "src/bosun/single-alert-age.js",
@@ -100,6 +103,28 @@
       ],
       "js": [
         "src/bosun/group-identity.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://bosun.example.com/*",
+        "https://bosun-test.example.com/*"
+      ],
+      "js": [
+        "src/bosun/note-action-page.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://bosun.example.com/*",
+        "https://bosun-test.example.com/*"
+      ],
+      "js": [
+        "src/bosun/note-action-observer.js"
       ],
       "run_at": "document_start",
       "world": "ISOLATED"

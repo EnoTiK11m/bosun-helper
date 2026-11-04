@@ -80,7 +80,7 @@ function collectRuntime(root) {
     'permissions', 'background', 'content_scripts', 'web_accessible_resources'].includes(key)),
   'Unsupported manifest field; review packaging dependencies first.');
   ensure(JSON.stringify(manifest.permissions) === '["storage"]', 'Unexpected manifest permissions.');
-  ensure(manifest.content_scripts?.length === 4 && manifest.web_accessible_resources?.length === 2,
+  ensure(manifest.content_scripts?.length === 6 && manifest.web_accessible_resources?.length === 2,
     'Unexpected runtime manifest layout.');
   const config = loadConfigFile(path.join(root, 'config.js'));
   validateInternalConfig(config);
@@ -91,7 +91,8 @@ function collectRuntime(root) {
   // Пересобираем только декларативное присваивание конфигурации: комментарии и дополнительные локальные данные не копируются.
   const configSource = buildConfigSource(config);
   verifyGeneratedContents(configSource, manifestSource.toString('utf8'), config);
-  for (const [file, world] of [['src/bosun/group-identity-page.js', 'MAIN'], ['src/bosun/group-identity.js', 'ISOLATED']]) {
+  for (const [file, world] of [['src/bosun/group-identity-page.js', 'MAIN'], ['src/bosun/group-identity.js', 'ISOLATED'],
+    ['src/bosun/note-action-page.js', 'MAIN'], ['src/bosun/note-action-observer.js', 'ISOLATED']]) {
     const entries = manifest.content_scripts.filter(entry => entry.js?.includes(file));
     ensure(entries.length === 1 && entries[0].world === world && entries[0].run_at === 'document_start' &&
       !entries[0].all_frames, 'Missing or unsafe group identity content script.');

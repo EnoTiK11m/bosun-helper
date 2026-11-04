@@ -12,7 +12,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'u
 validateManifestContract(manifest);
 assert.strictEqual(manifest.manifest_version, 3, 'manifest_version must be 3');
 assert.ok(Array.isArray(manifest.content_scripts), 'content_scripts must be an array');
-assert.strictEqual(manifest.content_scripts.length, 4, 'Expected Bosun, Grafana and two early identity scripts');
+assert.strictEqual(manifest.content_scripts.length, 6, 'Expected Bosun, Grafana and four early scripts');
 
 const config = loadConfigFile(path.join(root, 'config.js'));
 const expectedBosunMatches = Array.from(new Set(
@@ -25,7 +25,8 @@ const sameStrings = (actual, expected) => Array.isArray(actual) &&
   actual.every((value, index) => value === expected[index]);
 assert.ok(sameStrings(actualBosunMatches, expectedBosunMatches), 'Bosun config/manifest mismatch');
 for (const [file, world] of [
-  ['src/bosun/group-identity-page.js', 'MAIN'], ['src/bosun/group-identity.js', 'ISOLATED']
+  ['src/bosun/group-identity-page.js', 'MAIN'], ['src/bosun/group-identity.js', 'ISOLATED'],
+  ['src/bosun/note-action-page.js', 'MAIN'], ['src/bosun/note-action-observer.js', 'ISOLATED']
 ]) {
   const entries = manifest.content_scripts.filter(entry => entry.js?.includes(file));
   assert.strictEqual(entries.length, 1, `Exactly one identity entry required: ${file}`);

@@ -1,0 +1,200 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const root = path.resolve(__dirname, '..');
+const context = vm.createContext({ Date, Map, Set });
+for (const name of ['alerts-data', 'note-action-state', 'alert-note-state']) {
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/' + name + '.js'), 'utf8'), context);
+}
+const data = context.BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+const copy = value => JSON.parse(JSON.stringify(value));
+const note = (time = '2026-01-01T00:00:00.123456789Z', cancelled = false) =>
+  ({ Type: 'Note', Time: time, Cancelled: cancelled, User: 'synthetic-user', Message: 'synthetic note' });
+const row = (actions = [], id = 1, key = 'synthetic.note{host=node-1}') =>
+  ({ AlertKey: key, State: { Id: id, AlertKey: key, CurrentStatus: 'Warning', Actions: actions } });
+const history = value => data.getNoteActionHistory(value, { completeResponse: true });
+assert.deepEqual(copy(data.getNoteActionIdentity(row())), { id: '1', key: 'synthetic.note{host=node-1}' });
+for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '01', '1e2', null, {}, true]) {
+  assert.equal(data.getNoteActionIdentity(row([], id)), null);
+}
+const mismatch = row(); mismatch.State.AlertKey = 'synthetic.other{}';
+assert.equal(data.getNoteActionIdentity(mismatch), null);
+assert.equal(data.getNoteActionIdentity(row([], 1, ' ')), null);
+assert.equal(history(row([null])).known, false);
+assert.equal(history(row([{ Type: 'future-action' }])).known, false);
+assert.equal(history(row([{ Type: ['Note'], Time: '2026-01-01T00:00:00Z' }])).known, false,
+  'Non-scalar action type must not become persisted Note proof through String coercion');
+assert.equal(history(row([{ Type: 'Note', Cancelled: 'false' }])).known, false);
+assert.equal(history(row(Array(4097).fill(note()))).known, false);
+assert.equal(data.getNoteActionHistory(row()).known, false);
+assert.equal(history(row()).known, true);
+assert.equal(history(row(null)).active, 0);
+const omitted = row(); delete omitted.State.Actions; omitted.State.LastAction = note();
+assert.equal(history(omitted).active, 0, 'LastAction is not a persisted new Note proof');
+const precision = history(row([note(), note(), note('2026-01-01T00:00:00.123456788Z', true)]));
+assert.equal(precision.total, 3); assert.equal(precision.active, 2);
+assert.deepEqual(copy(precision.maxAll), [Date.parse('2026-01-01T00:00:00.123Z'), 456789, 2]);
+assert.equal(history(row([{ Type: 'Note' }])).timesKnown, false);
+assert.ok(Object.isFrozen(precision)); assert.ok(Object.isFrozen(precision.maxAll));
+assert.ok(!JSON.stringify(precision).includes('synthetic note'));
+
+function create(initial = row(), options = {}) {
+  let clock = 300;
+  const owner = context.BosunHelperNoteActionState.createNoteActionState({
+    getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory,
+    normalizeChildren: value => value || [], now: () => clock, ...options
+  });
+  const capture = (rows = [initial], more = {}) => owner.capture({ Groups: {
+    NeedAck: [{ Children: rows }], Acknowledged: []
+  } }, { observedAt: 100, sourceComplete: true, isCurrent: () => true,
+    get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }), ...more });
+  const receipt = (more = {}) => ({ type: 'note', source: 'synthetic-source', sequence: 1,
+    keys: [initial.AlertKey], startedAt: 200, completedAt: 250, ...more });
+  const describe = (value = initial, more = {}, section = 'NeedAck') => owner.describe(value, section,
+    data.getEntityNoteEvidence(value, { completeResponse: true }),
+    { sourceComplete: true, requestStartedAt: 260, observedAt: 280, sourceVersion: 1, ...more });
+  return { owner, capture, receipt, describe, clock: value => clock = value };
+}
+{
+  const h = create(); assert.equal(h.capture(), 1); assert.equal(h.owner.accept(h.receipt()), 1);
+  assert.equal(h.describe().status, 'absent'); assert.equal(h.describe().note, 'absent');
+  assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');
+  assert.equal(h.describe(row(), { sourceVersion: 3, requestStartedAt: 270, observedAt: 295 }).status, 'confirmed',
+    'Older request overwrote a newer persisted Note');
+  assert.equal(h.describe(row(), { sourceVersion: 4, requestStartedAt: 301, observedAt: 302 }).status, 'absent');
+  assert.equal(h.owner.accept(h.receipt()), 0, 'Replay accepted');
+  h.owner.clear(); assert.equal(h.describe(), null); assert.equal(h.owner.accept(h.receipt()), 0);
+}
+for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined }, { requestStartedAt: null },
+  { requestStartedAt: 250 }, { requestStartedAt: 200 }, { requestStartedAt: 300 }, { observedAt: NaN }]) {
+  const h = create(row([note()])); h.capture(); h.owner.accept(h.receipt());
+  assert.equal(h.describe(undefined, metadata).status, 'pending', JSON.stringify(metadata));
+}
+{
+  const h = create(row([note()])); h.capture(); h.owner.accept(h.receipt());
+  assert.equal(h.describe().status, 'absent', 'Historical Note confirmed a new write');
+  assert.equal(h.describe(row([note(), note('2026-01-01T00:00:00.123456790Z')]),
+    { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed', 'Nanoseconds were truncated');
+}
+{
+  const h = create(row([note(undefined, true)])); h.capture(); h.owner.accept(h.receipt());
+  assert.equal(h.describe(row([note()])).status, 'absent', 'Uncancelled old Note counted as a new Note');
+}
+{
+  const h = create(row([note()])); h.capture(); h.owner.accept(h.receipt());
+  assert.equal(h.describe(row([note(), note()])).status, 'confirmed', 'Equal-time additional action lost');
+}
+{
+  const h = create(row([note(), note('2026-01-01T00:00:00.123456790Z')])); h.capture(); h.owner.accept(h.receipt());
+  assert.equal(h.describe(row([note()])).status, 'unverified', 'Truncated history treated as a negative confirmation');
+  assert.equal(h.describe().note, 'unknown');
+}
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt());
+  assert.equal(h.describe(row([{ Type: 'future-action' }])).status, 'unverified');
+  assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');
+  assert.equal(h.describe(row([], 2)), null, 'New State.Id inherited old action');
+  assert.equal(h.describe(row([], 1, 'synthetic.other{}')), null, 'Different AlertKey inherited old action');
+}
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt({ type: 'ack' }));
+  assert.equal(h.describe(undefined, { requestStartedAt: 200 }).status, 'pending');
+  assert.equal(h.describe(undefined, {}, 'Acknowledged').status, 'confirmed');
+  assert.equal(h.describe(undefined, { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'absent');
+  assert.equal(Object.hasOwn(h.describe(), 'note'), false, 'Ack altered Note facts');
+  h.clock(400); h.owner.accept(h.receipt({ sequence: 2, startedAt: 310, completedAt: 320 }));
+  assert.equal(h.describe(row([note()]), { sourceVersion: 3, requestStartedAt: 330, observedAt: 340 }).status, 'confirmed',
+    'A subsequent Note lost the qualified baseline captured during Ack verification');
+}
+{
+  const h = create(); assert.equal(h.capture([row(), row()]), 0);
+  assert.equal(h.owner.accept(h.receipt()), 0);
+  assert.equal(h.capture([row(), row([], 2), row([], 2, 'synthetic.other{}')]), 0);
+  assert.equal(h.capture(undefined, { sourceComplete: false }), 0);
+  assert.equal(h.capture(undefined, { isCurrent: () => false }), 0);
+  h.capture(); h.clock(601000); assert.equal(h.owner.accept(h.receipt({ completedAt: 600999 })), 0);
+}
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt({ sequence: 2 }));
+  assert.equal(h.owner.accept(h.receipt()), 0);
+  assert.equal(h.owner.accept(h.receipt({ source: 'other', startedAt: 190 })), 0);
+  assert.equal(h.owner.accept(h.receipt({ source: 'other', startedAt: 201 })), 1);
+}
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt());
+  h.describe(row([note()])); h.clock(400);
+  assert.equal(h.owner.accept(h.receipt({ sequence: 2, startedAt: 290, completedAt: 300 })), 1);
+  assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 310, observedAt: 320 }).status, 'absent',
+    'Second Note reused the first action as persistence proof');
+}
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt()); h.clock(400);
+  h.owner.accept(h.receipt({ sequence: 2, startedAt: 240, completedAt: 300 }));
+  assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 310, observedAt: 320 }).status, 'unverified',
+    'Overlapping actions without a new baseline must remain unverified');
+}
+{
+  const h = create();
+  const owner = context.BosunHelperAlertNoteState.createAlertNoteState({ actionState: h.owner,
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
+    getChildStableKey: entity => 'id:' + entity.State.Id, getGroupStableKey: entity => 'id:' + entity.State.Id,
+    getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+  const body = actions => ({ Groups: { NeedAck: [{ Children: [row(actions)] }], Acknowledged: [] } });
+  const metadata = { sourceVersion: 1, observedAt: 100, requestStartedAt: 50, completeResponse: true };
+  owner.update(body([]), metadata); assert.equal(owner.captureActionContext(), 1);
+  owner.clear({ preserveActionContext: true }); h.owner.accept(h.receipt());
+  let view = owner.update(body([]), { ...metadata, sourceVersion: 2 });
+  assert.equal(view.getById('id:1').reactionStatus, 'pending'); assert.equal(view.total, 1);
+  view = owner.update(body([note()]), { ...metadata, sourceVersion: 3, requestStartedAt: 260, observedAt: 280 });
+  assert.equal(view.getById('id:1').reactionStatus, 'confirmed'); assert.equal(view.total, 0);
+  assert.equal(view.getById('id:1').historicalNote, 'present');
+  owner.markReadError();
+  view = owner.update(body([]), { ...metadata, sourceVersion: 4, requestStartedAt: 60 });
+  assert.equal(view.getById('id:1').note, 'present', 'Old read overrode the action fence');
+  assert.equal(owner.getReadStatus(), 'error');
+  view = owner.update(body([]), { ...metadata, sourceVersion: 5, requestStartedAt: 310, observedAt: 320 });
+  assert.equal(view.getById('id:1').note, 'absent'); assert.equal(view.total, 1);
+  owner.clear(); assert.equal(h.owner.hasPending('1'), false); assert.equal(h.owner.status('1', row().AlertKey), null);
+}
+{
+  const h = create(row(), { limit: 2 });
+  assert.equal(h.capture([row(), row([], 2, 'synthetic.other{}'), row([], 3, 'synthetic.third{}')]), 2);
+  assert.equal(h.owner.accept(h.receipt({ keys: [row().AlertKey, 'synthetic.other{}'] })), 2);
+  assert.equal(h.owner.accept(h.receipt({ keys: [row().AlertKey, row().AlertKey] })), 0);
+  h.capture([row([], 4, 'synthetic.fourth{}')]);
+  assert.equal(h.owner.accept(h.receipt({ keys: ['synthetic.fourth{}'] })), 0);
+}
+{
+  const h = create();
+  const owner = context.BosunHelperAlertNoteState.createAlertNoteState({ actionState: h.owner,
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
+    getChildStableKey: entity => 'id:' + entity.State.Id, getGroupStableKey: entity => 'id:' + entity.State.Id,
+    getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+  const groups = { NeedAck: [{ Children: [row()] }], Acknowledged: [] };
+  owner.update({ Groups: groups }, { observedAt: 100, sourceVersion: 1, completeResponse: true });
+  owner.captureActionContext(); h.owner.accept(h.receipt());
+  groups.NeedAck[0].Children[0].State.Actions = [note()]; groups.Acknowledged.push({ Children: [row()] });
+  let view = owner.update({ Groups: groups }, { observedAt: 280, requestStartedAt: 260, sourceVersion: 2, completeResponse: true });
+  assert.equal(view.getById('id:1').note, 'unknown', 'Contradictory section membership confirmed a Note');
+  assert.equal(view.getById('id:1').reason, 'ambiguous-identity'); assert.equal(view.complete, false);
+  assert.equal(h.owner.status('1', row().AlertKey).status, 'pending');
+  groups.Acknowledged = [];
+  view = owner.update({ Groups: groups }, { observedAt: 300, requestStartedAt: 290, sourceVersion: 3, completeResponse: true });
+  assert.equal(view.getById('id:1').note, 'present'); assert.equal(view.complete, true);
+}
+{
+  const window = new EventTarget(), seen = [];
+  const isolated = vm.createContext({ window, document: { readyState: 'loading' }, CustomEvent, Object,
+    Array, Set, Number, JSON, globalThis: null });
+  vm.runInContext('globalThis = this;', isolated);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/note-action-observer.js'), 'utf8'), isolated);
+  isolated.BosunHelperNoteActionObserver.start(value => seen.push(value));
+  window.dispatchEvent(new CustomEvent('bosun-helper-note-action-result-v1', { detail: JSON.stringify({
+    version: 1, type: 'note', source: 'a'.repeat(32), sequence: 1, keys: ['synthetic.note{}'], startedAt: 1, completedAt: 2
+  }) }));
+  assert.equal(seen.length, 0, 'Missing MAIN guard must not accept a forged receipt');
+  isolated.BosunHelperNoteActionObserver.stop();
+}
+console.log('Note action state passed (canonical identity/history, pending/new Note, stale reads, replay, Ack, bounds and cleanup).');

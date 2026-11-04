@@ -172,6 +172,53 @@
       return result;
     }
 
+    function getNoteActionIdentity(entity) {
+      const state = entity?.State;
+      const id = state?.Id;
+      const key = state?.AlertKey ?? entity?.AlertKey;
+      if (!(typeof id === 'number' || typeof id === 'string') || !/^[1-9]\d{0,15}$/.test(String(id)) ||
+        !Number.isSafeInteger(Number(id)) || typeof key !== 'string' || !key.trim() || key.length > 2048 ||
+        (entity?.AlertKey != null && entity.AlertKey !== key)) return null;
+      return Object.freeze({ id: String(id), key });
+    }
+
+    function getNoteActionHistory(entity, options = {}) {
+      const unknown = () => Object.freeze({ known: false });
+      if (options?.completeResponse !== true || !getNoteActionIdentity(entity)) return unknown();
+      const state = entity.State;
+      // Подтверждение записи опирается только на State.Actions, а не на LastAction или текст DOM.
+      const actions = state.Actions;
+      if (actions == null) {
+        if (!/^(warning|critical|unknown|normal|ok)$/i.test(state.CurrentStatus || '')) return unknown();
+        return Object.freeze({ known: true, total: 0, active: 0, timesKnown: true, maxAll: null, maxActive: null });
+      }
+      if (!Array.isArray(actions) || actions.length > 4096) return unknown();
+      let total = 0, active = 0, timesKnown = true, maxAll = null, maxActive = null;
+      const known = /^(?:[0-8]|none|ack|acknowledge|acknowledged|close|closed|forget|forceclose|purge|delayedclose|cancelclose|note)$/;
+      const maximum = (previous, ms, nanos) => !previous || ms > previous[0] || ms === previous[0] && nanos > previous[1]
+        ? [ms, nanos, 1] : ms === previous[0] && nanos === previous[1] ? [ms, nanos, previous[2] + 1] : previous;
+      for (const action of actions) {
+        const rawType = action?.Type ?? action?.type ?? action?.ActionType ?? action?.actionType;
+        if (typeof rawType !== 'string' && typeof rawType !== 'number') return unknown();
+        const normalized = normalizeAction(action);
+        if (!normalized || Array.isArray(action) || !known.test(normalized.type) ||
+          ['Cancelled', 'cancelled'].some(key => action[key] != null && typeof action[key] !== 'boolean')) return unknown();
+        if (normalized.type !== 'note') continue;
+        total++;
+        if (!normalized.cancelled) active++;
+        const time = action.Time;
+        const match = typeof time === 'string' && time.match(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|[+-]\d\d:\d\d)$/);
+        const ms = match ? Date.parse(time) : NaN;
+        if (!Number.isFinite(ms)) { timesKnown = false; continue; }
+        // Date.parse отбрасывает дроби меньше миллисекунды; Bosun может сохранять наносекунды.
+        const nanos = Number((match[1] || '').padEnd(9, '0').slice(3));
+        maxAll = maximum(maxAll, ms, nanos);
+        if (!normalized.cancelled) maxActive = maximum(maxActive, ms, nanos);
+      }
+      return Object.freeze({ known: true, total, active, timesKnown,
+        maxAll: maxAll && Object.freeze(maxAll), maxActive: maxActive && Object.freeze(maxActive) });
+    }
+
     function rebuildAlertDataIndex(payload, helpers, section = 'NeedAck') {
       const {
         buildChildMarkerKeyFromData,
@@ -651,6 +698,8 @@
 
     return {
       getEntityNoteEvidence,
+      getNoteActionIdentity,
+      getNoteActionHistory,
       hasNoteFromActions,
       hasUserNoteFromActions,
       hasUserComment,

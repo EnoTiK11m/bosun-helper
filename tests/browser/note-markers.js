@@ -57,11 +57,41 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
       const unavailableConflict = paint();
       model.Children[0].State.AlertKey = model.Children[0].AlertKey;
       const unavailableFullDom = paint();
+      unavailable = false;
+      const reactionRow = model.Children[0]; reactionRow.State.Actions = [];
+      // Родительский suite может сдвигать свои часы; transport и owner принадлежат этому iframe.
+      const beforeAction = win.Date.now() - 50;
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction, requestStartedAt: beforeAction - 10 });
+      const captured = hooks.captureNoteActionContextForTest();
+      const accepted = hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [reactionRow.AlertKey],
+        startedAt: beforeAction + 5, completedAt: beforeAction + 10 });
+      hooks.rebuildAlertDataIndex(data, { skipGrafanaQueryIndex: true }); hooks.applyNeedsAckMarkersFromData();
+      const pending = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
+        grey: Boolean(child.querySelector('.bosun-has-note-icon[data-note-reaction="pending"]')),
+        maps: hooks.snapshotStateForTest().childHasNoteById.get('1') };
+      rejected = true; const pendingRejected = hooks.resolveChildState(child, panel); rejected = false;
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 30, requestStartedAt: beforeAction + 20 });
+      const negative = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
+        grey: Boolean(child.querySelector('.bosun-has-note-icon')) };
+      reactionRow.State.Actions = [{ Type: 'Note', Time: '2026-01-01T00:00:00.123456789Z' }];
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 45, requestStartedAt: beforeAction + 35 });
+      const confirmed = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
+        pending: Boolean(child.querySelector('[data-note-reaction="pending"]')) };
+      hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 2, keys: [reactionRow.AlertKey],
+        startedAt: beforeAction + 46, completedAt: beforeAction + 47 });
+      reactionRow.State.Actions.push({ Type: 'Note', Time: '2026-01-01T00:00:01.123456789Z' });
+      data.Groups.Acknowledged = [{ Children: [JSON.parse(JSON.stringify(reactionRow))] }];
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 49, requestStartedAt: beforeAction + 48 });
+      const contradictory = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
+        grey: Boolean(child.querySelector('.bosun-has-note-icon')),
+        note: hooks.alertNoteSnapshotForTest().getById('id:1').note };
       const icons = doc.querySelectorAll('.bosun-unknown-note-icon, .fa-question-circle').length;
       const ack = doc.querySelector('[ts-ack-group="schedule.Groups.Acknowledged"]');
       const ackNotes = ack.querySelectorAll('.bosun-has-note-icon, .bosun-old-no-note-icon').length;
       return { unknownCollapsed, partialDom, absentExpanded, absentCollapsed, allNoted, allExpanded,
-        rejectedModel, thrownModel, duplicate, unavailableConflict, unavailableFullDom, recovered, icons, ackNotes, requests };
+        rejectedModel, thrownModel, duplicate, unavailableConflict, unavailableFullDom, recovered, icons, ackNotes, requests,
+        pending, pendingRejected, negative, confirmed, contradictory,
+        actionDiagnostics: { captured, accepted, parentClock: Date.now(), frameClock: win.Date.now(), beforeAction } };
     } finally { frame.remove(); }
   }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(contentSource)})`);
   for (const key of ['unknownCollapsed', 'partialDom', 'absentExpanded', 'absentCollapsed', 'rejectedModel', 'thrownModel', 'duplicate', 'unavailableConflict']) {
@@ -71,5 +101,11 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
   assert.equal(result.unavailableFullDom, 'note');
   assert.deepEqual(result.recovered, Array(5).fill('warning'));
   assert.equal(result.icons, 0); assert.equal(result.ackNotes, 0); assert.equal(result.requests, 0);
+  assert.equal(result.actionDiagnostics.captured, 1); assert.equal(result.actionDiagnostics.accepted, 1);
+  assert.deepEqual(result.pending, { child: 'pending', group: 'warning', grey: true, maps: false }, JSON.stringify(result.actionDiagnostics));
+  assert.equal(result.pendingRejected, 'warning');
+  assert.deepEqual(result.negative, { child: 'warning', group: 'warning', grey: false });
+  assert.deepEqual(result.confirmed, { child: 'note', group: 'note', pending: false });
+  assert.deepEqual(result.contradictory, { child: 'warning', group: 'warning', grey: false, note: 'unknown' });
   console.log('Note marker groups passed (48 shuffled identities, partial/collapsed DOM, unknown/absent/all Note, rejected model and Ack cleanup).');
 };

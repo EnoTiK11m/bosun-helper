@@ -22,7 +22,7 @@
   }
 
   function createAlertNoteState({ readEvidence, normalizeChildren, getChildStableKey, getGroupStableKey,
-    getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {} }) {
+    getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {}, actionState = null }) {
     let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
     let readErrorAt = null;
     const unknown = Object.freeze({ note: 'unknown', hasUserComment: false, reason: 'missing-evidence' });
@@ -86,14 +86,25 @@
         const first = members[0], ambiguous = members.length !== 1;
         const evidence = ambiguous ? { ...unknown, reason: 'ambiguous-identity' }
           : first.evidence.omittedActions && !responseComplete ? { ...unknown, reason: 'partial-response' } : first.evidence;
-        const note = ['present', 'absent'].includes(evidence.note) ? evidence.note : 'unknown';
+        const historicalNote = ['present', 'absent'].includes(evidence.note) ? evidence.note : 'unknown';
+        let reaction = null;
+        if (!ambiguous && actionState) {
+          try { reaction = actionState.describe(first.entity, section, evidence, {
+            sourceComplete: responseComplete && metadata.completeResponse === true,
+            identityUnique: !candidates[section === 'NeedAck' ? 'Acknowledged' : 'NeedAck'].has(identity),
+            requestStartedAt, observedAt, sourceVersion: metadata.sourceVersion
+          }); } catch (_) { failed('action'); reaction = { type: 'note', status: 'pending', note: 'unknown' }; }
+        }
+        const note = reaction?.type === 'note' ? reaction.note : historicalNote;
         const severity = ['warning', 'critical', 'normal'].includes(first.severity) ? first.severity : 'unknown';
-        const hasUserComment = note === 'present' && evidence.hasUserComment === true;
-        const reason = note === 'unknown' ? evidence.reason || 'missing-evidence' : '';
+        const hasUserComment = note === 'present' && (reaction?.type === 'note' ? reaction.hasUserComment === true : evidence.hasUserComment === true);
+        const reason = note === 'unknown' ? reaction?.reason || evidence.reason || 'missing-evidence' : '';
         const prior = previous?.getById(identity, section);
         const record = prior && prior.note === note && prior.severity === severity &&
-          prior.hasUserComment === hasUserComment && prior.reason === reason && prior.section === first.section
-          ? prior : Object.freeze({ identity, section: first.section, note, severity, hasUserComment, reason, revision: ++revision });
+          prior.hasUserComment === hasUserComment && prior.reason === reason && prior.section === first.section &&
+          (!actionState || (prior.historicalNote ?? prior.note) === historicalNote && prior.reactionStatus === reaction?.status && prior.reactionType === reaction?.type)
+          ? prior : Object.freeze({ identity, section: first.section, note, severity, hasUserComment, reason, revision: ++revision,
+            ...(reaction ? { historicalNote, reactionStatus: reaction.status, reactionType: reaction.type } : {}) });
         records[section].set(identity, record);
         for (const member of members) byEntity[section].set(member.entity, record);
         if (section === 'NeedAck') {
@@ -108,6 +119,7 @@
       const fields = { generation: currentGeneration, sourceVersion: metadata.sourceVersion,
         markerGeneration: metadata.markerGeneration, observedAt, complete, unknownCount, total,
         errors: Object.freeze(errors), counts: frozenCounts };
+      if (actionState) fields.sourceComplete = responseComplete && metadata.completeResponse === true;
       if (typeof requestStartedAt === 'number' && Number.isFinite(requestStartedAt) && requestStartedAt >= 0 && requestStartedAt <= observedAt) {
         fields.requestStartedAt = requestStartedAt;
       }
@@ -173,11 +185,16 @@
       catch (_) { readErrorAt = Infinity; }
     }
     function getReadStatus() { return readErrorAt !== null ? 'error' : latest ? 'observed' : restored ? 'unverified' : 'loading'; }
+    function captureActionContext() {
+      try { return actionState?.capture(latestPayload, latest) || 0; }
+      catch (_) { reportDiagnostics('note-action-context-failed'); return 0; }
+    }
     function clear(options) {
       generation++; latest = null; latestPayload = null; restored = null;
       if (options?.preserveReadError !== true) readErrorAt = null;
+      if (options?.preserveActionContext !== true) actionState?.clear();
     }
-    return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot, markReadError, getReadStatus });
+    return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot, markReadError, getReadStatus, captureActionContext });
   }
 
   globalThis.BosunHelperAlertNoteState = Object.freeze({ createAlertNoteState });

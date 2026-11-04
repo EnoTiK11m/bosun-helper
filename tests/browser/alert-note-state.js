@@ -99,7 +99,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
   assert.equal(result.localRebuild, 'absent'); assert.equal(result.structuralPartial, 'unknown');
   assert.equal(result.localReadStart, true);
   assert.equal(result.empty.notice, ''); assert.equal(result.empty.dataStatus, '');
-  const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js'].map(readTestScript);
+  const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js', 'src/bosun/note-action-state.js'].map(readTestScript);
   const setupGc = function () {
       const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
       const severity = BosunSilenceHiderNeedAckSeverity.createNeedAckSeverity({ normalizeNeedAckChildren: value => value || [] });
@@ -155,6 +155,34 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     await collect(); assert.deepEqual(await timingAlive(), [false, true, false, false]);
     await evaluate(client, '__noteGcFrame.contentWindow.__readTimingGc.pinned = null; void 0');
     await collect(); assert.deepEqual(await timingAlive(), [false, false, false, false], 'Read timing owner must not retain completed response payloads');
+    await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
+      const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+      const actions = BosunHelperNoteActionState.createNoteActionState({ getIdentity: data.getNoteActionIdentity,
+        readHistory: data.getNoteActionHistory, normalizeChildren: value => value || [] });
+      const owner = BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions,
+        readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
+        getChildStableKey: row => 'id:' + row.State.Id, getGroupStableKey: row => 'id:' + row.State.Id,
+        getSeverity: () => 'warning', getGroupSeverity: () => 'warning' });
+      const refs = [];
+      function capture() {
+        const row = { AlertKey: 'synthetic.action.gc{}', State: { Id: 1, Actions: [{ Type: 'Note',
+          Time: '2026-01-01T00:00:00.123456789Z', Message: 'synthetic private text' }] } };
+        const body = { Groups: { NeedAck: [{ Children: [row] }], Acknowledged: [] } };
+        const now = Date.now();
+        const view = owner.update(body, { observedAt: now - 10, completeResponse: true, sourceVersion: 1 });
+        if (owner.captureActionContext() !== 1) throw Error('Missing action GC context');
+        actions.accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [row.AlertKey], startedAt: now - 5, completedAt: now - 1 });
+        refs.push(new WeakRef(body), new WeakRef(row), new WeakRef(row.State.Actions), new WeakRef(row.State.Actions[0]));
+        globalThis.__actionGc = { owner, actions, refs, view, pinned: row.State.Actions[0] };
+        owner.clear({ preserveActionContext: true });
+      }
+      capture();
+    }).toString())} + ')()')`);
+    const actionAlive = () => evaluate(client, '__noteGcFrame.contentWindow.__actionGc.refs.map(ref => Boolean(ref.deref()))');
+    await collect(); assert.deepEqual(await actionAlive(), [false, false, false, true], 'Only the explicit positive GC control may retain raw action data');
+    await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.pinned = null; void 0'); await collect();
+    assert.deepEqual(await actionAlive(), [false, false, false, false], 'Pending action context retained raw body/history/message objects');
+    assert.equal(await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.actions.hasPending("1")'), true);
   } finally { await evaluate(client, '__noteGcFrame.remove(); delete globalThis.__noteGcFrame'); }
   console.log('Shared Note state Chromium passed (48 rows/unknown, same view, one scan, follower read-only, mutation/reorder and cleanup).');
 };
