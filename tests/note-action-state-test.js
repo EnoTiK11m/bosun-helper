@@ -198,6 +198,22 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   isolated.BosunHelperNoteActionObserver.stop();
 }
 {
+  const h = create(); h.capture(); h.owner.accept(h.receipt()); h.clock(400);
+  h.describe(row([note()]), { requestStartedAt: 260, observedAt: 350 });
+  assert.equal(h.owner.accept(h.receipt({ sequence: 2, startedAt: 300, completedAt: 360 })), 1);
+  assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 370, observedAt: 390 }).status, 'unverified',
+    'A response completed after the second POST began became its pre-action baseline');
+}
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt()); h.clock(400);
+  h.describe(row([note()]), { requestStartedAt: 260, observedAt: 280 });
+  const beforeSecond = row([note(), note('2026-01-01T00:00:01Z')]);
+  h.capture([beforeSecond], { observedAt: 290, requestStartedAt: 285 });
+  h.owner.accept(h.receipt({ sequence: 2, startedAt: 300, completedAt: 310 }));
+  assert.equal(h.describe(beforeSecond, { sourceVersion: 2, requestStartedAt: 320, observedAt: 330 }).status, 'absent',
+    'A newer pre-action context was replaced by an older read from the previous action');
+}
+{
   const original = create(row([note()])); original.capture();
   const emptyProof = copy(history(row()));
   const contextsOnly = copy(original.owner.exportCache());
@@ -298,5 +314,135 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   assert.ok(raw.length <= context.BosunHelperNoteActionState.MAX_CACHE_RAW);
   assert.ok(cache.actions.length > 0 && cache.actions.length < 2000);
   assert.equal(create().owner.restoreCache(raw), true, 'Bounded cache did not round-trip');
+  const sharedRaw = JSON.stringify(h.owner.exportLedger());
+  assert.ok(sharedRaw.length <= context.BosunHelperNoteActionState.MAX_CACHE_RAW);
+  assert.equal(create().owner.mergeLedger(sharedRaw), true, 'Bounded causal ledger did not round-trip');
 }
-console.log('Note action state passed (identity/history, native receipt fences, reload codec/origin/TTL/bounds, stale reads, revision and cleanup).');
+{
+  const h = create(); h.capture(); h.owner.accept(h.receipt());
+  const ledger = h.owner.exportLedger(), raw = JSON.stringify(ledger);
+  for (const live of ['true', 1, {}, null]) assert.equal(create().owner.mergeLedger(raw, { live }), false,
+    'A non-boolean live flag authenticated cached provisional UI');
+  assert.equal(ledger.version, 2); assert.equal(ledger.actions[0].length, 18); assert.equal(ledger.contexts.length, 0);
+  assert.equal(ledger.actions[0][16], 100); assert.equal(ledger.actions[0][17], -1);
+  const coldPending = create(); coldPending.owner.mergeLedger(raw);
+  assert.equal(coldPending.owner.mergeLedger(raw, { live: true }), false);
+  assert.equal(coldPending.owner.hasPending('1'), false, 'Replayed live packet promoted a restored pending receipt');
+  const restored = create(); assert.equal(restored.owner.mergeLedger(raw), true);
+  assert.equal(restored.owner.status('1', row().AlertKey).status, 'unverified'); assert.equal(restored.owner.hasPending('1'), false);
+  assert.equal(restored.describe(row([note()])).status, 'confirmed', 'Trusted baseline could not revalidate a restored native receipt');
+  const times = [300, 270];
+  const rollback = create(row(), { now: () => times.shift() ?? 270 });
+  assert.equal(rollback.owner.mergeLedger(JSON.stringify(restored.owner.exportLedger()), { live: true }), false,
+    'Clock rollback during validation accepted a future read proof');
+  const replay = restored.owner.getCacheRevision(); assert.equal(restored.owner.mergeLedger(raw, { live: true }), false);
+  assert.equal(restored.owner.getCacheRevision(), replay, 'Stale pending packet changed a verified native action');
+  const session = create(); assert.equal(session.owner.restoreCache(JSON.stringify(h.owner.exportCache())), true);
+  assert.equal(session.owner.exportLedger(), null, 'Page-writable session fences entered the trusted export');
+  session.describe(row()); assert.equal(session.owner.exportLedger(), null, 'An API read authenticated a cached native receipt');
+  assert.equal(session.owner.accept(session.receipt({ sequence: 2, startedAt: 290, completedAt: 295 })), 1);
+  const sanitized = session.owner.exportLedger(); assert.equal(sanitized.contexts.length, 0);
+  assert.equal(sanitized.actions[0][11].known, true, 'New qualified lastHistory was not retained');
+  const contaminated = create(); contaminated.owner.restoreCache(JSON.stringify(h.owner.exportCache()));
+  contaminated.owner.accept(contaminated.receipt({ sequence: 2, startedAt: 290, completedAt: 295 }));
+  const withoutProof = contaminated.owner.exportLedger();
+  assert.equal(withoutProof.actions[0][11], null); assert.equal(withoutProof.actions[0][16], null);
+  const upgraded = create(); upgraded.owner.restoreCache(JSON.stringify(h.owner.exportCache()));
+  assert.equal(upgraded.owner.mergeLedger(raw, { live: true }), true);
+  assert.equal(upgraded.owner.hasPending('1'), true, 'Authenticated native receipt did not replace the page cache');
+  const second = create(row([], 2, 'synthetic.note{host=node-2}')); second.capture(); second.owner.accept(second.receipt());
+  const combined = create(); combined.owner.mergeLedger(raw, { live: true });
+  assert.equal(combined.owner.mergeLedger(JSON.stringify(second.owner.exportLedger()), { live: true }), true);
+  assert.equal(combined.owner.hasPending('1'), true); assert.equal(combined.owner.hasPending('2'), true);
+  assert.equal(combined.owner.exportLedger().actions.length, 2, 'A disjoint alert replaced the whole envelope');
+  const saved = JSON.stringify(combined.owner.exportLedger()), revision = combined.owner.getCacheRevision();
+  for (const mutate of [v => v.version = 3, v => v.origin = 'https://other.example.test', v => v.RawRuleConf = 'synthetic forbidden',
+    v => v.actions[0][16] = 201, v => v.actions[0][15] = 101, v => v.actions[0][17] = 301,
+    v => v.actions[0].pop(), v => v.contexts.push(['1', row().AlertKey, 'absent', 100, null])]) {
+    const changed = copy(ledger); mutate(changed);
+    assert.equal(combined.owner.mergeLedger(JSON.stringify(changed), { live: true }), false, mutate.toString());
+    assert.equal(combined.owner.getCacheRevision(), revision); assert.equal(JSON.stringify(combined.owner.exportLedger()), saved);
+  }
+  const expired = create(); expired.clock(600301); assert.equal(expired.owner.mergeLedger(raw), false);
+  assert.equal(create(row(), { limit: 1 }).owner.mergeLedger(saved), false, 'Over-capacity merge was applied partially');
+}
+{
+  const a = create(); a.capture(); a.owner.accept(a.receipt({ source: 'source-a' }));
+  a.describe(row([note()]));
+  const b = create(); b.capture(); b.owner.accept(b.receipt({ source: 'source-b', startedAt: 220, completedAt: 260 }));
+  b.describe(row([note()]), { requestStartedAt: 270, observedAt: 290 });
+  const packets = [a.owner.exportLedger(), b.owner.exportLedger()];
+  const states = [];
+  for (const order of [packets, [...packets].reverse()]) {
+    const receiver = create();
+    for (const packet of order) assert.equal(receiver.owner.mergeLedger(JSON.stringify(packet), { live: true }), true);
+    assert.equal(receiver.owner.status('1', row().AlertKey).status, 'unverified', 'Concurrent POST reused another action baseline');
+    const revision = receiver.owner.getCacheRevision();
+    for (const packet of order) assert.equal(receiver.owner.mergeLedger(JSON.stringify(packet), { live: true }), false);
+    assert.equal(receiver.owner.getCacheRevision(), revision);
+    states.push(copy(receiver.owner.exportLedger()).actions);
+  }
+  assert.deepEqual(states[0], states[1], 'Concurrent receipt order changed the final causal state');
+  const later = create(row([note()])); later.capture(undefined, { observedAt: 270, requestStartedAt: 260 });
+  later.owner.accept(later.receipt({ source: 'source-c', startedAt: 290, completedAt: 295 }));
+  later.describe(undefined, { requestStartedAt: 296, observedAt: 300 });
+  const target = create(); target.owner.mergeLedger(JSON.stringify(packets[0]), { live: true });
+  assert.equal(target.owner.mergeLedger(JSON.stringify(later.owner.exportLedger()), { live: true }), true);
+  assert.equal(target.owner.status('1', row().AlertKey).status, 'absent', 'Sequential native action confirmed an earlier Note');
+  later.clock(400); later.describe(row([note(), note('2026-01-01T00:00:01Z')]), { sourceVersion: 2, requestStartedAt: 310, observedAt: 320 });
+  target.clock(400);
+  assert.equal(target.owner.mergeLedger(JSON.stringify(later.owner.exportLedger()), { live: true }), true);
+  assert.equal(target.owner.status('1', row().AlertKey).status, 'confirmed');
+  assert.equal(target.owner.mergeLedger(JSON.stringify(packets[0]), { live: true }), false);
+  assert.equal(target.describe(row(), { sourceVersion: 3, requestStartedAt: 296, observedAt: 300 }).status, 'confirmed');
+}
+{
+  const packets = [];
+  for (const [source, startedAt, completedAt] of [['source-a', 200, 250], ['source-b', 220, 260], ['source-c', 230, 270]]) {
+    const h = create(); h.capture(); h.owner.accept(h.receipt({ source, startedAt, completedAt }));
+    h.describe(row([note()]), { requestStartedAt: 280, observedAt: 290 }); packets.push(h.owner.exportLedger());
+  }
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]], results = [];
+  for (const order of orders) {
+    const h = create(); for (const index of order) h.owner.mergeLedger(JSON.stringify(packets[index]), { live: true });
+    assert.equal(h.owner.status('1', row().AlertKey).status, 'unverified');
+    results.push(copy(h.owner.exportLedger()).actions);
+  }
+  for (const result of results) assert.deepEqual(result, results[0], 'Three concurrent writers did not converge');
+  const h = create(); h.capture(); h.owner.accept(h.receipt());
+  h.describe(row([note()]));
+  const positive = h.owner.exportLedger(), negativeOwner = create(); negativeOwner.capture(); negativeOwner.owner.accept(negativeOwner.receipt());
+  negativeOwner.describe(row()); const negative = negativeOwner.owner.exportLedger();
+  const conflict = create(); conflict.owner.mergeLedger(JSON.stringify(positive), { live: true });
+  conflict.owner.mergeLedger(JSON.stringify(negative), { live: true });
+  assert.equal(conflict.owner.status('1', row().AlertKey).status, 'unverified', 'Contradictory same-window API histories chose a positive result');
+  const revision = conflict.owner.getCacheRevision();
+  assert.equal(conflict.owner.mergeLedger(JSON.stringify(positive), { live: true }), false);
+  assert.equal(conflict.owner.getCacheRevision(), revision, 'A repeated conflicting history restored a positive result');
+  assert.equal(conflict.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');
+}
+{
+  const slow = create(); slow.capture(); slow.owner.accept(slow.receipt({ source: 'source-slow', startedAt: 200, completedAt: 290 }));
+  const fast = create(); fast.capture(); fast.owner.accept(fast.receipt({ source: 'source-fast', startedAt: 220, completedAt: 250 }));
+  fast.describe(row(), { requestStartedAt: 260, observedAt: 280 });
+  const packets = [slow.owner.exportLedger(), fast.owner.exportLedger()];
+  for (const order of [packets, [...packets].reverse()]) {
+    const target = create(); for (const packet of order) target.owner.mergeLedger(JSON.stringify(packet), { live: true });
+    assert.equal(target.owner.status('1', row().AlertKey).status, 'unverified', 'An API read before an overlapping POST completed confirmed absence');
+    assert.equal(target.describe(row(), { requestStartedAt: 270, observedAt: 300 }).status, 'unverified');
+    assert.equal(target.describe(row(), { sourceVersion: 2, requestStartedAt: 291, observedAt: 300 }).status, 'absent');
+  }
+}
+{
+  const packets = [];
+  for (const [start, end, notes] of [[260, 280, []], [290, 300, [note()]], [310, 320, []]]) {
+    const h = create(); h.clock(400); h.capture(); h.owner.accept(h.receipt());
+    h.describe(row(notes), { requestStartedAt: start, observedAt: end }); packets.push(h.owner.exportLedger());
+  }
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const target = create(); target.clock(400);
+    for (const index of order) target.owner.mergeLedger(JSON.stringify(packets[index]), { live: true });
+    assert.equal(target.owner.status('1', row().AlertKey).status, 'absent', 'An earlier API read replaced the newest read window');
+  }
+}
+console.log('Note action state passed (identity/history, native receipt fences, session/causal ledger codecs, provenance, concurrent merge, stale reads and cleanup).');

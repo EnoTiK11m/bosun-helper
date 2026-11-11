@@ -37,7 +37,8 @@
           if (next.size >= limit) continue;
           const history = readHistory(entity, { completeResponse: true });
           next.set(identity.key, Object.freeze({ id: identity.id, key: identity.key, note: record.historicalNote ?? record.note,
-            history, observedAt: view.observedAt }));
+            history, observedAt: view.observedAt,
+            requestStartedAt: Number.isFinite(view.requestStartedAt) && view.requestStartedAt >= 0 && view.requestStartedAt <= view.observedAt ? view.requestStartedAt : null }));
           ids.set(identity.id, identity.key);
         }
       }
@@ -63,10 +64,17 @@
         if (previous && (previous.source === receipt.source ? previous.sequence >= receipt.sequence : previous.startedAt >= receipt.startedAt)) continue;
         if (!previous && actions.size >= limit) continue;
         // Session-кеш доступен странице: его history не доказывает состояние до native POST.
-        const history = previous ? !previous.restored && previous.lastReadStart > previous.completedAt && previous.lastReadStart <= receipt.startedAt
-          ? previous.lastHistory : null : context.restored ? null : context.history;
+        const floor = previous ? Math.max(previous.floor ?? -1, previous.completedAt) : -1;
+        const priorRead = previous && !previous.restored && previous.lastReadStart > floor && previous.lastReadEnd <= receipt.startedAt;
+        const currentContext = !context.restored && (floor < 0 || context.requestStartedAt !== null && context.requestStartedAt > floor);
+        const useContext = currentContext && (!priorRead || context.observedAt > previous.lastReadEnd);
+        let history = useContext ? context.history : priorRead ? previous.lastHistory : null;
+        const baselineAt = useContext ? context.observedAt : priorRead ? previous.lastReadEnd : null;
+        const baselineStart = useContext ? context.requestStartedAt : priorRead ? previous.lastReadStart : null;
+        if (currentContext && priorRead && context.observedAt === previous.lastReadEnd && !sameHistory(context.history, previous.lastHistory)) history = null;
         actions.set(name, { ...context, history, type: receipt.type, source: receipt.source, sequence: receipt.sequence,
           startedAt: receipt.startedAt, completedAt: receipt.completedAt, status: 'pending', restored: false,
+          nativeProof: true, baselineAt, baselineStart, floor,
           note: context.note === 'absent' ? 'absent' : 'unknown', lastRead: null, lastReadStart: -1, lastReadEnd: -1, hasUserComment: false });
         byId.set(context.id, actions.get(name));
         accepted++;
@@ -96,7 +104,7 @@
         reason: 'ambiguous-identity', ...(action.type === 'note' ? { note: 'unknown', hasUserComment: false } : {}) });
       const start = metadata.requestStartedAt, end = metadata.observedAt;
       if (metadata.sourceComplete === true && Number.isFinite(start) && Number.isFinite(end) &&
-        start > action.completedAt && start <= end &&
+        start > Math.max(action.completedAt, action.floor ?? -1) && start <= end &&
         (start > action.lastReadStart || start === action.lastReadStart && end > action.lastReadEnd) &&
         (metadata.sourceVersion === undefined || action.lastRead !== metadata.sourceVersion)) {
         const previousStatus = action.status, previousNote = action.note, previousUser = action.hasUserComment, previousHistory = action.lastHistory;
@@ -106,7 +114,8 @@
         }
         else {
           const history = readHistory(entity, { completeResponse: true });
-          const found = isNewNote(action.historyTrusted === false ? null : action.history, history);
+          const found = isNewNote(action.historyTrusted === false ||
+            action.baselineAt !== undefined && !validBaseline(action) ? null : action.history, history);
           action.lastHistory = history;
           if (found !== null) {
             action.status = found ? 'confirmed' : 'absent';
@@ -162,25 +171,114 @@
       return Object.freeze({ known: true, total: value.total, active: value.active, timesKnown: value.timesKnown,
         maxAll: value.maxAll && Object.freeze([...value.maxAll]), maxActive: value.maxActive && Object.freeze([...value.maxActive]) });
     }
-    function exportCache() {
+    const validBaseline = action => action.baselineAt !== null && action.baselineAt > (action.floor ?? -1) &&
+      ((action.floor ?? -1) < 0 || action.baselineStart !== null && action.baselineStart > action.floor);
+    function exportState(shared) {
       const current = now();
       if (!validOrigin() || !Number.isFinite(current) || current < 0) return null;
-      const cache = { version: 1, origin, savedAt: current, contexts: [], actions: [] };
+      const cache = { version: shared ? 2 : 1, origin, savedAt: current, contexts: [], actions: [] };
       let size = JSON.stringify(cache).length;
       const fresh = at => Number.isFinite(at) && at >= 0 && at <= current && current - at <= contextTtlMs;
       const add = (list, row) => { const length = JSON.stringify(row).length + 1;
         if (size + length > MAX_CACHE_RAW) return; list.push(row); size += length; };
       const rank = { pending: 0, unverified: 1, absent: 2, confirmed: 3 };
       for (const action of [...actions.values()].sort((a, b) => rank[a.status] - rank[b.status] || b.completedAt - a.completedAt)) {
-        if (!fresh(action.completedAt) || action.lastReadEnd > current) continue;
-        add(cache.actions, [action.id, action.key, action.observedAt, action.type, action.source, action.sequence,
+        if (!fresh(action.completedAt) || action.lastReadEnd > current || shared && !action.nativeProof) continue;
+        const row = [action.id, action.key, action.observedAt, action.type, action.source, action.sequence,
           action.startedAt, action.completedAt, action.status, action.note, action.hasUserComment,
-          copyProof(action.history ?? null), action.lastReadStart, action.lastReadEnd, copyProof(action.lastHistory ?? null)]);
+          copyProof(shared && action.historyTrusted === false ? null : action.history ?? null),
+          action.lastReadStart, action.lastReadEnd, copyProof(action.lastHistory ?? null)];
+        if (shared) row.push(action.baselineStart ?? null, action.baselineAt ?? null, action.floor ?? -1);
+        add(cache.actions, row);
       }
-      for (const context of contexts.values()) if (fresh(context.observedAt)) {
-        add(cache.contexts, [context.id, context.key, context.note, context.observedAt, copyProof(context.history ?? null)]);
+      // Ledger переносит только authenticated action fences; общий cold-tab context требует отдельного протокола.
+      for (const context of contexts.values()) if (!shared && fresh(context.observedAt)) {
+        const row = [context.id, context.key, context.note, context.observedAt, copyProof(context.history ?? null)];
+        add(cache.contexts, row);
       }
       return cache.contexts.length || cache.actions.length ? cache : null;
+    }
+    function mergeLedger(raw, { live = false } = {}) {
+      // Только доверенный extension transport может вызывать этот путь; sessionStorage использует restoreCache.
+      if (typeof live !== 'boolean' || !validOrigin() || typeof raw !== 'string' || raw.length > MAX_CACHE_RAW) return false;
+      try {
+        const value = JSON.parse(raw);
+        if (!keysOnly(value, ['version', 'origin', 'savedAt', 'contexts', 'actions']) || value.version !== 2 ||
+          !Array.isArray(value.contexts) || value.contexts.length !== 0 ||
+          !Array.isArray(value.actions) || value.actions.length > limit || value.actions.some(row => !Array.isArray(row) || row.length !== 18 ||
+            !(row[16] === null || Number.isFinite(row[16]) && row[16] >= 0 && row[16] <= row[6]) ||
+            !(row[15] === null || row[16] !== null && Number.isFinite(row[15]) && row[15] >= 0 && row[15] <= row[16]) ||
+            !Number.isFinite(row[17]) || row[17] !== -1 && row[17] < 0 || row[17] > value.savedAt)) return false;
+        const validator = createNoteActionState({ origin, now, limit, contextTtlMs });
+        if (!validator.restoreCache(JSON.stringify({ ...value, version: 1,
+          actions: value.actions.map(row => row.slice(0, 15)) }))) return false;
+        const current = now(), fresh = at => at <= current && current - at <= contextTtlMs;
+        if (!Number.isFinite(current) || current < value.savedAt || current - value.savedAt > contextTtlMs) return false;
+        const nextActions = new Map(actions);
+        let changed = false;
+        for (const row of value.actions) {
+          const [id, key, observedAt, type, source, sequence, startedAt, completedAt, status, note, hasUserComment,
+            history, lastReadStart, lastReadEnd, lastHistory, baselineStart, baselineAt, floor] = row;
+          if (!fresh(completedAt)) continue;
+          const name = pair(id, key), prior = nextActions.get(name);
+          const incoming = { id, key, observedAt, type, source, sequence, startedAt, completedAt, status, note, hasUserComment,
+            history: copyProof(history), lastReadStart, lastReadEnd, lastHistory: copyProof(lastHistory), baselineStart, baselineAt, floor,
+            lastRead: null, historyTrusted: true, nativeProof: true, restored: !live };
+          if (baselineAt === null && history !== null) return false;
+          if (type === 'note' && lastReadStart > completedAt) {
+            const found = lastReadStart <= floor ? null : isNewNote(validBaseline(incoming) ? incoming.history : null, incoming.lastHistory);
+            if (status !== (found === null ? 'unverified' : found ? 'confirmed' : 'absent')) return false;
+          }
+          if (type === 'ack' && lastReadStart > completedAt && lastReadStart <= floor && status !== 'unverified') return false;
+          if (!prior?.nativeProof) { nextActions.set(name, incoming); changed = true; continue; }
+          const sameAction = prior.source === source && prior.sequence === sequence;
+          if (sameAction && (prior.startedAt !== startedAt || prior.completedAt !== completedAt || prior.type !== type || prior.observedAt !== observedAt)) return false;
+          const order = prior.source === source ? sequence - prior.sequence
+            : startedAt - prior.startedAt || completedAt - prior.completedAt || (source < prior.source ? -1 : source > prior.source ? 1 : 0);
+          let merged;
+          if (!sameAction) {
+            const winner = order > 0 ? incoming : prior, older = order > 0 ? prior : incoming;
+            merged = { ...winner, floor: Math.max(winner.floor ?? -1, older.floor ?? -1, older.completedAt) };
+          } else {
+            merged = { ...prior, floor: Math.max(prior.floor ?? -1, floor) };
+            const baselineOrder = (baselineStart ?? -1) - (prior.baselineStart ?? -1) || (baselineAt ?? -1) - (prior.baselineAt ?? -1);
+            if (baselineOrder > 0) {
+              merged.history = incoming.history; merged.baselineAt = baselineAt; merged.baselineStart = baselineStart;
+            } else if (baselineOrder === 0 && !sameHistory(prior.history, incoming.history)) merged.history = null;
+            const readOrder = lastReadStart - prior.lastReadStart || lastReadEnd - prior.lastReadEnd;
+            if (readOrder > 0) Object.assign(merged, { lastReadStart, lastReadEnd, lastHistory: incoming.lastHistory,
+              lastRead: null, status, note, hasUserComment, restored: !live });
+            else if (readOrder === 0 && (!sameHistory(prior.lastHistory, incoming.lastHistory) || prior.type === 'ack' && prior.status !== status)) {
+              merged.lastHistory = Object.freeze({ known: false }); merged.status = 'unverified'; merged.note = 'unknown'; merged.hasUserComment = false;
+            }
+            else if (readOrder === 0) merged.hasUserComment = prior.hasUserComment && hasUserComment;
+          }
+          if (merged.type === 'note' && merged.lastReadStart > merged.completedAt) {
+            const found = merged.lastReadStart <= merged.floor ? null : isNewNote(validBaseline(merged) ? merged.history : null, merged.lastHistory);
+            merged.status = found === null ? 'unverified' : found ? 'confirmed' : 'absent';
+            merged.note = found === null ? 'unknown' : found ? 'present' : 'absent';
+            merged.hasUserComment = found === true && merged.hasUserComment;
+          }
+          if (merged.type === 'ack' && merged.lastReadStart > merged.completedAt && merged.lastReadStart <= merged.floor) merged.status = 'unverified';
+          if (!sameLedgerAction(prior, merged)) { nextActions.set(name, merged); changed = true; }
+        }
+        // Переполнение отклоняется до публикации, не вытесняя известные fences произвольным порядком пакетов.
+        if (nextActions.size > limit) return false;
+        if (!changed) return false;
+        actions.clear(); byId.clear();
+        for (const [name, action] of nextActions) {
+          actions.set(name, action);
+          const prior = byId.get(action.id);
+          if (!prior || prior.startedAt < action.startedAt || prior.source === action.source && prior.sequence < action.sequence) byId.set(action.id, action);
+        }
+        revision++;
+        return true;
+      } catch (_) { return false; }
+    }
+    function sameLedgerAction(a, b) {
+      return ['id', 'key', 'observedAt', 'type', 'source', 'sequence', 'startedAt', 'completedAt', 'status', 'note',
+        'hasUserComment', 'lastReadStart', 'lastReadEnd', 'baselineStart', 'baselineAt', 'floor', 'restored'].every(key => a[key] === b[key]) &&
+        sameHistory(a.history, b.history) && sameHistory(a.lastHistory, b.lastHistory);
     }
     function restoreCache(raw) {
       // Restore выполняется только до live-работы: поздний или повторный кеш не заменяет новые факты.
@@ -228,7 +326,8 @@
         return true;
       } catch (_) { return false; }
     }
-    return Object.freeze({ capture, accept, describe, status, hasPending, clear, exportCache, restoreCache, getCacheRevision: () => revision });
+    return Object.freeze({ capture, accept, describe, status, hasPending, clear, exportCache: () => exportState(false), restoreCache,
+      exportLedger: () => exportState(true), mergeLedger, getCacheRevision: () => revision });
   }
 
   globalThis.BosunHelperNoteActionState = Object.freeze({ createNoteActionState, MAX_CACHE_RAW });
