@@ -284,6 +284,7 @@
     }
   }) || null;
   const noteActionState = globalThis.BosunHelperNoteActionState?.createNoteActionState?.({
+    origin: window.location.origin,
     getIdentity: entity => alertsDataApi?.getNoteActionIdentity?.(entity),
     readHistory: (entity, context) => alertsDataApi?.getNoteActionHistory?.(entity, context),
     normalizeChildren: raw => sharedUtils?.normalizeNeedAckChildren?.(raw) ?? (raw == null ? [] : Array.isArray(raw) ? raw : [raw])
@@ -302,6 +303,27 @@
   function getAlertNoteSnapshot(payload = snapshotState.latestAlertsPayload) {
     return alertNoteStateApi?.getSnapshot(payload, snapshotState.alertsPayloadApplyVersion,
       snapshotState.alertMarkerIndexGeneration) || null;
+  }
+  const NOTE_ACTION_CACHE_KEY = 'bosunNoteActionStateV1';
+  let lastSavedNoteActionRevision = 0;
+  function persistNoteActionStateToSession() {
+    if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionState ||
+      noteActionState.getCacheRevision() === lastSavedNoteActionRevision) return;
+    try {
+      const value = noteActionState.exportCache();
+      if (value) window.sessionStorage.setItem(NOTE_ACTION_CACHE_KEY, JSON.stringify(value));
+      else window.sessionStorage.removeItem(NOTE_ACTION_CACHE_KEY);
+      lastSavedNoteActionRevision = noteActionState.getCacheRevision();
+    } catch (_) { reportDiagnostics('note-action-cache-save-failed'); }
+  }
+  function restoreNoteActionStateFromSession() {
+    if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionState ||
+      noteActionState.getCacheRevision() !== 0 || getAlertNoteSnapshot()) return;
+    try {
+      const raw = window.sessionStorage.getItem(NOTE_ACTION_CACHE_KEY);
+      if (raw && !noteActionState.restoreCache(raw)) window.sessionStorage.removeItem(NOTE_ACTION_CACHE_KEY);
+      lastSavedNoteActionRevision = noteActionState.getCacheRevision();
+    } catch (_) { reportDiagnostics('note-action-cache-restore-failed'); }
   }
   const newAlertTrackerApi = globalThis.BosunHelperNewAlertTracker?.createNewAlertTracker?.({
     getNoteSnapshot: payload => getAlertNoteSnapshot(payload),
@@ -998,6 +1020,7 @@
     noteLedgerClient?.stop();
     invalidatePrimePresentation();
     alertNoteStateApi?.captureActionContext();
+    persistNoteActionStateToSession();
     alertNoteStateApi?.clear({ preserveActionContext: true });
     snapshotState.alertsPayloadApplyVersion += 1;
     ruleGraphLifecycleGeneration += 1;
@@ -2745,6 +2768,7 @@
     rebuildAlertDataIndex(payload, { noteObservedAt: alertPayloadReceiptTimes.get(payload) ??
       (Number.isFinite(metadata.fetchedAt) ? metadata.fetchedAt : Date.now()),
       noteRequestStartedAt: metadata?.requestStartedAt ?? alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt });
+    persistNoteActionStateToSession();
     persistAlertMarkerCacheToSession();
     const trackerOwner = metadata?.source !== 'follower';
     const previousTrackerPermission = newAlertTrackerMutationAllowed;
@@ -2945,12 +2969,15 @@
     installSelectionCopySanitizer();
     installStorageChangeTracking();
     restoreNeedAckSoundBaselineFromSession();
+    restoreNoteActionStateFromSession();
     restoreAlertMarkerCacheFromSession();
     void noteLedgerClient?.start();
     globalThis.BosunHelperNoteActionObserver?.start(receipt => {
       if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionState?.accept(receipt)) return;
+      persistNoteActionStateToSession();
       if (isDashboardEnhancementsPage() && snapshotState.latestAlertsPayload) {
         rebuildAlertDataIndex(snapshotState.latestAlertsPayload, { skipGrafanaQueryIndex: true });
+        persistNoteActionStateToSession();
       }
       if (isDashboardEnhancementsPage()) {
         applyNeedsAckMarkersFromData();
@@ -2958,6 +2985,7 @@
       }
     });
     window.addEventListener('pagehide', (event) => {
+      persistNoteActionStateToSession();
       startupLifecycle.suspended = true;
       if (event?.persisted !== true) {
         startupLifecycle.destroyed = true;

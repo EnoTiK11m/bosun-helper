@@ -48,7 +48,7 @@ function pageCode() {
 module.exports = async function runNoteActionNative({ browserVersion, root }) {
   const browser = new CdpClient(browserVersion.webSocketDebuggerUrl), fixture = buildSyntheticExtension(root);
   const debugOrigin = 'http://' + new URL(browserVersion.webSocketDebuggerUrl).host;
-  let extension, targetId, client, notes = [], postCount = 0;
+  let extension, targetId, client, notes = [], postCount = 0, alertsReads = 0;
   const contexts = new Map(), errors = [], tasks = new Set();
   try {
     extension = await browser.send('Extensions.loadUnpacked', { path: fixture.directory });
@@ -65,6 +65,7 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
         const url = new URL(event.request.url), post = event.request.method === 'POST';
         assert.ok([CONFIG.bosunHosts[0], 'other.example.test'].includes(url.hostname));
         if (post) { assert.equal(url.pathname, '/api/action'); postCount++; await delay(60); }
+        if (url.pathname === '/api/alerts') alertsReads++;
         const mode = Object.entries(event.request.headers).find(([key]) => key.toLowerCase() === 'x-synthetic-mode')?.[1];
         const api = url.pathname.startsWith('/api/');
         const body = api ? JSON.stringify({ Groups: { NeedAck: [{ Children: [{ AlertKey: 'synthetic.note{host=node-1}',
@@ -80,14 +81,16 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
     await client.send('Fetch.enable', { patterns: [{ urlPattern: 'https://*.example.test/*' }] });
     const loaded = client.once('Page.loadEventFired');
     await client.send('Page.navigate', { url: `https://${CONFIG.bosunHosts[0]}/action?type=note` }); await loaded;
-    const isolated = await waitFor(async () => {
+    const findIsolated = () => waitFor(async () => {
       for (const context of contexts.values()) if (await value(client, `globalThis.chrome?.runtime?.id===${JSON.stringify(extension.id)}`, context.id)) return context.id;
       return null;
     }, 'isolated world');
-    await value(client, `(() => {
+    let isolated = await findIsolated();
+    const setupSource = `(() => {
       const data = BosunSilenceHiderAlertsData.createAlertsData({oldNoNoteMinutes:0});
       const actions = BosunHelperNoteActionState.createNoteActionState({getIdentity:data.getNoteActionIdentity,
-        readHistory:data.getNoteActionHistory,normalizeChildren:v=>v||[]});
+        readHistory:data.getNoteActionHistory,normalizeChildren:v=>v||[],origin:location.origin});
+      const saved = sessionStorage.getItem('bosunNoteActionStateV1'); if (saved) actions.restoreCache(saved);
       const state = BosunHelperAlertNoteState.createAlertNoteState({actionState:actions,readEvidence:data.getEntityNoteEvidence,
         normalizeChildren:v=>v||[], getChildStableKey:r=>'id:'+r.State.Id, getGroupStableKey:r=>'id:'+r.State.Id,
         getSeverity:()=> 'warning',getGroupSeverity:()=> 'warning'});
@@ -97,7 +100,8 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
           requestStartedAt:timing.requestStartedAt,observedAt:timing.receivedAt});
         state.captureActionContext();return view.getById('id:1');}};
       BosunHelperNoteActionObserver.start(receipt=>{__noteNative.receipts.push(receipt);actions.accept(receipt);});
-    })()`, isolated);
+    })()`;
+    await value(client, setupSource, isolated);
     const count = () => value(client, '__noteNative.receipts.length', isolated);
     await value(client, '__noteNative.read()', isolated);
     async function click(mode, expected, type = 'Note') {
@@ -130,6 +134,17 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
     await waitFor(() => value(client, '__nativeDocument===' + JSON.stringify(documentId)), 'BFCache original document');
     assert.equal(await value(client, '__nativeShows.includes(true)'), true);
     await click('success', 5);
+    await value(client, `sessionStorage.setItem('bosunNoteActionStateV1',JSON.stringify(__noteNative.actions.exportCache()));true`, isolated);
+    const beforeReload = await value(client, '__nativeDocument');
+    const reloaded = client.once('Page.loadEventFired'); await client.send('Page.reload', { ignoreCache: true }); await reloaded;
+    isolated = await findIsolated(); await value(client, setupSource, isolated);
+    assert.notEqual(await value(client, '__nativeDocument'), beforeReload, 'Reload reused the old document');
+    assert.equal(await value(client, '__noteNative.actions.status("1","synthetic.note{host=node-1}").status', isolated), 'pending');
+    assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'absent', 'F5 accepted an old Note as the new action');
+    await click('success', 1);
+    notes.push({ Type: 'Note', Time: '2026-01-01T00:00:01.123456789Z', User: 'synthetic-user', Message: 'synthetic second note' });
+    assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'confirmed');
+    assert.equal(alertsReads, 7, 'Session restore added an independent API read');
     assert.ok(postCount >= 6); assert.deepEqual(errors, []);
     console.log(`Native Note action contracts passed (${browserVersion.Browser}: production MAIN/ISOLATED, real XHR, pending/confirmation, old Note, replay, HTTP/abort and prototype guards).`);
   } finally {

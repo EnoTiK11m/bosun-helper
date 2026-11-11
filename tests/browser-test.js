@@ -129,6 +129,7 @@ async function runBrowserAssertions(client, browserVersion) {
   await require('./browser/alert-notes')({ client, readTestScript });
   await require('./browser/alert-note-state')({ client, readTestScript, contentSource });
   await require('./browser/note-markers')({ client, readTestScript, contentSource });
+  await require('./browser/note-action-cache')({ client, readTestScript, contentSource });
   await require('./browser/note-cache')({ client, readTestScript, contentSource });
   if (focusedAuditCase === 'A06') return;
 

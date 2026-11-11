@@ -44,7 +44,7 @@ function create(initial = row(), options = {}) {
   let clock = 300;
   const owner = context.BosunHelperNoteActionState.createNoteActionState({
     getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory,
-    normalizeChildren: value => value || [], now: () => clock, ...options
+    normalizeChildren: value => value || [], now: () => clock, origin: 'https://bosun.example.test', ...options
   });
   const capture = (rows = [initial], more = {}) => owner.capture({ Groups: {
     NeedAck: [{ Children: rows }], Acknowledged: []
@@ -197,4 +197,59 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   assert.equal(seen.length, 0, 'Missing MAIN guard must not accept a forged receipt');
   isolated.BosunHelperNoteActionObserver.stop();
 }
-console.log('Note action state passed (canonical identity/history, pending/new Note, stale reads, replay, Ack, bounds and cleanup).');
+{
+  const h = create(row([note()])); h.capture(); h.owner.accept(h.receipt());
+  const cache = copy(h.owner.exportCache()), raw = JSON.stringify(cache), restored = create();
+  assert.equal(cache.origin, 'https://bosun.example.test'); assert.equal(cache.contexts.length, 1); assert.equal(cache.actions.length, 1);
+  assert.ok(!/Message|User|synthetic note|RawRuleConf/.test(raw), 'Cache retained raw action fields');
+  assert.equal(restored.owner.restoreCache(raw), true); assert.equal(restored.owner.hasPending('1'), true);
+  assert.equal(restored.owner.restoreCache(raw), false, 'Repeated restore replaced current state');
+  const cleared = create(); cleared.owner.clear();
+  assert.equal(cleared.owner.restoreCache(raw), false, 'Late restore revived cleaned action state');
+  assert.equal(restored.owner.accept(h.receipt()), 0, 'Reload allowed receipt replay');
+  assert.equal(restored.describe(row([note()])).status, 'absent', 'Cached pending accepted a historical Note');
+  assert.equal(restored.describe(row([note(), note('2026-01-01T00:00:01Z')]),
+    { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');
+  const again = create(); assert.equal(again.owner.restoreCache(JSON.stringify(restored.owner.exportCache())), true);
+  const cachedPositive = again.describe(row(), { sourceVersion: 2, requestStartedAt: 200, observedAt: 280 });
+  assert.equal(cachedPositive.note, 'unknown', 'Cached confirmation hid SLA without a new qualifying read');
+  assert.equal(cachedPositive.status, 'unverified');
+  again.clock(400);
+  assert.equal(again.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 310, observedAt: 320 }).status, 'absent',
+    'Local sourceVersion reuse after reload suppressed real revalidation');
+  assert.equal(create(row(), { origin: 'https://other.example.test' }).owner.restoreCache(raw), false);
+  assert.equal(create(row(), { origin: null }).owner.exportCache(), null);
+  const before = create(); before.capture();
+  const withContext = create(); assert.equal(withContext.owner.restoreCache(JSON.stringify(before.owner.exportCache())), true);
+  assert.equal(withContext.owner.accept(withContext.receipt()), 1, 'Reload lost a valid pre-action identity context');
+  const atBoundary = create(); atBoundary.clock(600250);
+  assert.equal(atBoundary.owner.restoreCache(raw), true); assert.equal(atBoundary.owner.hasPending('1'), true);
+  assert.equal(atBoundary.owner.exportCache().contexts.length, 0, 'New serialization extended context TTL');
+  atBoundary.clock(600251); assert.equal(atBoundary.owner.exportCache(), null, 'Save extended action TTL');
+  const expired = create(); expired.clock(600301); assert.equal(expired.owner.restoreCache(raw), false);
+  for (const change of [c => c.version = 2, c => c.savedAt = 301, c => c.RawRuleConf = 'synthetic forbidden',
+    c => c.contexts.push(c.contexts[0]), c => c.actions.push(c.actions[0]), c => c.actions[0].push('extra'),
+    c => c.contexts[0][1] = ' ', c => c.actions[0][9] = 'present', c => c.actions[0][12] = 270,
+    c => c.actions[0][4] = '', c => c.contexts[0][4].maxActive[2] = 2,
+    c => c.contexts[0][4].RawRuleConf = 'synthetic forbidden', c => c.contexts[0][4].maxAll[1] = 1000000]) {
+    const value = copy(cache); change(value); const fresh = create();
+    assert.equal(fresh.owner.restoreCache(JSON.stringify(value)), false, change.toString());
+    assert.equal(fresh.owner.hasPending('1'), false, 'Invalid cache was applied partially');
+  }
+  assert.equal(create().owner.restoreCache('x'.repeat(context.BosunHelperNoteActionState.MAX_CACHE_RAW + 1)), false);
+  const rev = h.owner.getCacheRevision(); h.describe(row([note()]), { sourceVersion: 1 });
+  assert.ok(h.owner.getCacheRevision() > rev);
+  const sameRevision = h.owner.getCacheRevision(); h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 });
+  assert.equal(h.owner.getCacheRevision(), sameRevision, 'Unchanged history/status caused another persistence write');
+}
+{
+  const h = create();
+  const rows = Array.from({ length: 2000 }, (_, i) => row([], i + 1, 'synthetic.cache{node=' + i + ',pad=' + 'x'.repeat(1800) + '}'));
+  h.capture(rows);
+  assert.equal(h.owner.accept(h.receipt({ keys: rows.map(row => row.AlertKey) })), 2000);
+  const cache = h.owner.exportCache(), raw = JSON.stringify(cache);
+  assert.ok(raw.length <= context.BosunHelperNoteActionState.MAX_CACHE_RAW);
+  assert.ok(cache.actions.length > 0 && cache.actions.length < 2000);
+  assert.equal(create().owner.restoreCache(raw), true, 'Bounded cache did not round-trip');
+}
+console.log('Note action state passed (identity/history, native receipt fences, reload codec/origin/TTL/bounds, stale reads, revision and cleanup).');
