@@ -62,10 +62,11 @@
         const name = pair(context.id, key), previous = actions.get(name);
         if (previous && (previous.source === receipt.source ? previous.sequence >= receipt.sequence : previous.startedAt >= receipt.startedAt)) continue;
         if (!previous && actions.size >= limit) continue;
-        const history = previous ? previous.lastReadStart > previous.completedAt && previous.lastReadStart <= receipt.startedAt
-          ? previous.lastHistory : null : context.history;
+        // Session-кеш доступен странице: его history не доказывает состояние до native POST.
+        const history = previous ? !previous.restored && previous.lastReadStart > previous.completedAt && previous.lastReadStart <= receipt.startedAt
+          ? previous.lastHistory : null : context.restored ? null : context.history;
         actions.set(name, { ...context, history, type: receipt.type, source: receipt.source, sequence: receipt.sequence,
-          startedAt: receipt.startedAt, completedAt: receipt.completedAt, status: 'pending',
+          startedAt: receipt.startedAt, completedAt: receipt.completedAt, status: 'pending', restored: false,
           note: context.note === 'absent' ? 'absent' : 'unknown', lastRead: null, lastReadStart: -1, lastReadEnd: -1, hasUserComment: false });
         byId.set(context.id, actions.get(name));
         accepted++;
@@ -105,7 +106,7 @@
         }
         else {
           const history = readHistory(entity, { completeResponse: true });
-          const found = isNewNote(action.history, history);
+          const found = isNewNote(action.historyTrusted === false ? null : action.history, history);
           action.lastHistory = history;
           if (found !== null) {
             action.status = found ? 'confirmed' : 'absent';
@@ -196,7 +197,7 @@
           if (!validIdentity({ id, key }) || !['present', 'absent'].includes(note) || !time(observedAt) || observedAt > value.savedAt ||
             !validProof(history) || ids.has(id) || names.has(key)) return false;
           ids.add(id); names.add(key);
-          if (current - observedAt <= contextTtlMs) nextContexts.set(key, Object.freeze({ id, key, note, observedAt, history: copyProof(history) }));
+          if (current - observedAt <= contextTtlMs) nextContexts.set(key, Object.freeze({ id, key, note, observedAt, history: copyProof(history), restored: true }));
         }
         for (const row of value.actions) {
           if (!Array.isArray(row) || row.length !== 15) return false;
@@ -215,7 +216,7 @@
           actionNames.add(name);
           if (current - completedAt <= contextTtlMs) nextActions.set(name, { id, key, observedAt, type, source, sequence, startedAt,
             completedAt, status, note, hasUserComment, history: copyProof(history), lastReadStart, lastReadEnd,
-            lastHistory: copyProof(lastHistory), lastRead: null, restored: true });
+            lastHistory: copyProof(lastHistory), lastRead: null, restored: true, historyTrusted: false });
         }
         contexts = nextContexts;
         for (const [name, action] of nextActions) {

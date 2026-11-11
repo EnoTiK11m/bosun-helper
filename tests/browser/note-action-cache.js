@@ -64,13 +64,30 @@ module.exports = async function runNoteActionCache({ client, readTestScript, con
       const preserved = saved.get(key); second.hooks.startupLifecycleForTest().destroyed = true;
       second.hooks.noteActionsForTest().clear(); second.hooks.persistNoteActionStateToSession(); second.hooks.restoreNoteActionStateFromSession();
       const lateCleanupPreserved = saved.get(key) === preserved && !second.hooks.noteActionsForTest().hasPending('1');
+      const forged = JSON.parse(raw); forged.actions = [];
+      forged.contexts[0][2] = 'absent';
+      forged.contexts[0][4] = { known: true, total: 0, active: 0, timesKnown: true, maxAll: null, maxActive: null };
+      saved.set(key, JSON.stringify(forged));
+      const attacked = await frame(); attacked.hooks.restoreNoteActionStateFromSession();
+      const nativeAccepted = attacked.hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic-native', sequence: 1,
+        keys: [row.AlertKey], startedAt: before + 75, completedAt: before + 80 });
+      const nativePending = attacked.hooks.noteActionsForTest().hasPending('1');
+      const oldNote = { ...row, State: { ...row.State, Actions: [{ Type: 'Note', Time: '2026-01-01T00:00:00Z' }] } };
+      attacked.hooks.applyAlertsPayload({ Groups: { NeedAck: [{ Subject: 'synthetic cache group', Children: [oldNote] }], Acknowledged: [] } },
+        { source: 'follower', fetchedAt: before + 95, requestStartedAt: before + 90 });
+      const forgedBaselineStatus = attacked.hooks.noteActionsForTest().status('1', row.AlertKey).status;
+      const forgedBaselineGrey = Boolean(attacked.doc.querySelector('#child .bosun-has-note-icon'));
+      const forgedBaselineWarning = Boolean(attacked.doc.querySelector('#child .bosun-old-no-note-icon'));
       const malformed = JSON.parse(raw); malformed.RawRuleConf = 'synthetic forbidden'; saved.set(key, JSON.stringify(malformed));
       const third = await frame(); third.hooks.restoreNoteActionStateFromSession();
       return { restored, pendingGrey, cachedWarning, groupWarning, negative, negativeGrey, unchangedWrites, afterPendingWrites,
-        recoveredWrite, lateCleanupPreserved, invalidDiscarded: !saved.has(key), unrelated: saved.get('unrelated') };
+        recoveredWrite, lateCleanupPreserved, nativeAccepted, nativePending, forgedBaselineStatus, forgedBaselineGrey, forgedBaselineWarning,
+        invalidDiscarded: !saved.has(key), unrelated: saved.get('unrelated') };
     } finally { for (const frame of frames) frame.remove(); }
   }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(content)})`);
   assert.deepEqual(result, { restored: 'unverified', pendingGrey: false, cachedWarning: true, groupWarning: true, negative: 'absent', negativeGrey: false,
-    unchangedWrites: 0, afterPendingWrites: 2, recoveredWrite: 1, lateCleanupPreserved: true, invalidDiscarded: true, unrelated: 'keep' });
+    unchangedWrites: 0, afterPendingWrites: 2, recoveredWrite: 1, lateCleanupPreserved: true,
+    nativeAccepted: 1, nativePending: true, forgedBaselineStatus: 'unverified', forgedBaselineGrey: false, forgedBaselineWarning: true,
+    invalidDiscarded: true, unrelated: 'keep' });
   console.log('Note action session integration passed (reload owner/DOM, negative read, unchanged writes, blocked storage and late cleanup).');
 };

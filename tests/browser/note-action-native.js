@@ -135,12 +135,18 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
     assert.equal(await value(client, '__nativeShows.includes(true)'), true);
     await click('success', 5);
     await value(client, `sessionStorage.setItem('bosunNoteActionStateV1',JSON.stringify(__noteNative.actions.exportCache()));true`, isolated);
+    // MAIN имеет доступ к sessionStorage, но не должен подменять baseline подтверждения в ISOLATED.
+    await value(client, `(() => { const key='bosunNoteActionStateV1', cached=JSON.parse(sessionStorage.getItem(key));
+      const empty={known:true,total:0,active:0,timesKnown:true,maxAll:null,maxActive:null};
+      cached.contexts[0][2]='absent';cached.contexts[0][4]=empty;cached.actions[0][11]=empty;
+      sessionStorage.setItem(key,JSON.stringify(cached));return true;})()`);
     const beforeReload = await value(client, '__nativeDocument');
     const reloaded = client.once('Page.loadEventFired'); await client.send('Page.reload', { ignoreCache: true }); await reloaded;
     isolated = await findIsolated(); await value(client, setupSource, isolated);
     assert.notEqual(await value(client, '__nativeDocument'), beforeReload, 'Reload reused the old document');
     assert.equal(await value(client, '__noteNative.actions.status("1","synthetic.note{host=node-1}").status', isolated), 'unverified');
-    assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'absent', 'F5 accepted an old Note as the new action');
+    assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'unverified',
+      'F5 trusted page-writable pre-action history for an old Note');
     await click('success', 1);
     notes.push({ Type: 'Note', Time: '2026-01-01T00:00:01.123456789Z', User: 'synthetic-user', Message: 'synthetic second note' });
     assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'confirmed');

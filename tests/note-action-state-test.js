@@ -198,6 +198,30 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   isolated.BosunHelperNoteActionObserver.stop();
 }
 {
+  const original = create(row([note()])); original.capture();
+  const emptyProof = copy(history(row()));
+  const contextsOnly = copy(original.owner.exportCache());
+  contextsOnly.contexts[0][2] = 'absent'; contextsOnly.contexts[0][4] = emptyProof;
+  const forgedContext = create();
+  assert.equal(forgedContext.owner.restoreCache(JSON.stringify(contextsOnly)), true);
+  assert.equal(forgedContext.owner.accept(forgedContext.receipt()), 1);
+  assert.equal(forgedContext.owner.hasPending('1'), true, 'A real native success lost provisional UI after session restore');
+  assert.equal(forgedContext.owner.status('1', row().AlertKey).status, 'pending');
+  assert.equal(forgedContext.describe(row([note()])).note, 'unknown',
+    'Page-writable cached baseline turned an old Note into confirmation of a new native POST');
+  original.owner.accept(original.receipt());
+  const forgedFence = copy(original.owner.exportCache()); forgedFence.actions[0][11] = emptyProof;
+  const forgedAction = create(); assert.equal(forgedAction.owner.restoreCache(JSON.stringify(forgedFence)), true);
+  assert.equal(forgedAction.describe(row([note()])).note, 'unknown',
+    'Page-writable action history authorized a fake new Note on a real API read');
+  const staleRead = copy(original.owner.exportCache());
+  staleRead.actions[0].splice(8, 7, 'absent', 'absent', false, emptyProof, 260, 280, emptyProof);
+  const cachedRead = create(); assert.equal(cachedRead.owner.restoreCache(JSON.stringify(staleRead)), true);
+  assert.equal(cachedRead.owner.accept(cachedRead.receipt({ sequence: 2, startedAt: 290, completedAt: 295 })), 1);
+  assert.equal(cachedRead.describe(row([note()]), { requestStartedAt: 296, observedAt: 300 }).note, 'unknown',
+    'A restored lastHistory was treated as a trusted baseline before a new native action');
+}
+{
   const h = create(row([note()])); h.capture(); h.owner.accept(h.receipt());
   const cache = copy(h.owner.exportCache()), raw = JSON.stringify(cache), restored = create();
   const untrustedPageCache = create(); assert.equal(untrustedPageCache.owner.restoreCache(raw), true);
@@ -211,21 +235,40 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   const cleared = create(); cleared.owner.clear();
   assert.equal(cleared.owner.restoreCache(raw), false, 'Late restore revived cleaned action state');
   assert.equal(restored.owner.accept(h.receipt()), 0, 'Reload allowed receipt replay');
-  assert.equal(restored.describe(row([note()])).status, 'absent', 'Cached pending accepted a historical Note');
+  assert.equal(restored.describe(row([note()])).status, 'unverified', 'Cached pending accepted a historical Note');
   assert.equal(restored.describe(row([note(), note('2026-01-01T00:00:01Z')]),
-    { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');
+    { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'unverified',
+    'An API Note authorized cached pre-action history without a trusted baseline');
   const again = create(); assert.equal(again.owner.restoreCache(JSON.stringify(restored.owner.exportCache())), true);
   const cachedPositive = again.describe(row(), { sourceVersion: 2, requestStartedAt: 200, observedAt: 280 });
   assert.equal(cachedPositive.note, 'unknown', 'Cached confirmation hid SLA without a new qualifying read');
   assert.equal(cachedPositive.status, 'unverified');
   again.clock(400);
-  assert.equal(again.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 310, observedAt: 320 }).status, 'absent',
+  assert.equal(again.describe(row(), { sourceVersion: 2, requestStartedAt: 310, observedAt: 320 }).status, 'absent',
     'Local sourceVersion reuse after reload suppressed real revalidation');
+  restored.clock(400);
+  assert.equal(restored.owner.accept(restored.receipt({ sequence: 2, startedAt: 310, completedAt: 320 })), 1);
+  assert.equal(restored.describe(row([note(), note('2026-01-01T00:00:01Z')]),
+    { sourceVersion: 3, requestStartedAt: 330, observedAt: 340 }).status, 'absent',
+    'A trusted new baseline accepted an old Note for the next native action');
+  assert.equal(restored.describe(row([note(), note('2026-01-01T00:00:01Z'), note('2026-01-01T00:00:02Z')]),
+    { sourceVersion: 4, requestStartedAt: 350, observedAt: 360 }).status, 'confirmed',
+    'A new server history did not restore confirmation for a subsequent native action');
   assert.equal(create(row(), { origin: 'https://other.example.test' }).owner.restoreCache(raw), false);
   assert.equal(create(row(), { origin: null }).owner.exportCache(), null);
   const before = create(); before.capture();
   const withContext = create(); assert.equal(withContext.owner.restoreCache(JSON.stringify(before.owner.exportCache())), true);
   assert.equal(withContext.owner.accept(withContext.receipt()), 1, 'Reload lost a valid pre-action identity context');
+  assert.equal(withContext.owner.hasPending('1'), true);
+  assert.equal(withContext.describe(row([note()]), { requestStartedAt: 240, observedAt: 280 }).status, 'pending',
+    'An early API read suppressed a real native action after session restore');
+  assert.equal(withContext.describe(row([note()])).status, 'unverified',
+    'Restored identity context authorized old history as a new Note');
+  withContext.capture();
+  withContext.clock(400);
+  assert.equal(withContext.owner.accept(withContext.receipt({ sequence: 2, startedAt: 310, completedAt: 320 })), 1);
+  assert.equal(withContext.describe(row([note(), note('2026-01-01T00:00:01Z')]),
+    { sourceVersion: 2, requestStartedAt: 330, observedAt: 340 }).status, 'confirmed');
   const atBoundary = create(); atBoundary.clock(600250);
   assert.equal(atBoundary.owner.restoreCache(raw), true); assert.equal(atBoundary.owner.status('1', row().AlertKey).status, 'unverified');
   assert.equal(atBoundary.owner.exportCache().contexts.length, 0, 'New serialization extended context TTL');
