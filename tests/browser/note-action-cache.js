@@ -47,6 +47,7 @@ module.exports = async function runNoteActionCache({ client, readTestScript, con
       const restored = second.hooks.noteActionsForTest().status('1', row.AlertKey).status;
       second.hooks.applyAlertsPayload(body, { source: 'follower', fetchedAt: before + 30, requestStartedAt: before + 15 });
       const pendingGrey = Boolean(second.doc.querySelector('#child .bosun-has-note-icon[data-note-reaction="pending"]'));
+      const cachedWarning = Boolean(second.doc.querySelector('#child .bosun-old-no-note-icon'));
       const groupWarning = Boolean(second.doc.querySelector('#group > .panel-heading .bosun-old-no-note-icon'));
       second.hooks.applyAlertsPayload(body, { source: 'follower', fetchedAt: before + 50, requestStartedAt: before + 40 });
       const negative = second.hooks.noteActionsForTest().status('1', row.AlertKey).status;
@@ -65,11 +66,11 @@ module.exports = async function runNoteActionCache({ client, readTestScript, con
       const lateCleanupPreserved = saved.get(key) === preserved && !second.hooks.noteActionsForTest().hasPending('1');
       const malformed = JSON.parse(raw); malformed.RawRuleConf = 'synthetic forbidden'; saved.set(key, JSON.stringify(malformed));
       const third = await frame(); third.hooks.restoreNoteActionStateFromSession();
-      return { restored, pendingGrey, groupWarning, negative, negativeGrey, unchangedWrites, afterPendingWrites,
+      return { restored, pendingGrey, cachedWarning, groupWarning, negative, negativeGrey, unchangedWrites, afterPendingWrites,
         recoveredWrite, lateCleanupPreserved, invalidDiscarded: !saved.has(key), unrelated: saved.get('unrelated') };
     } finally { for (const frame of frames) frame.remove(); }
   }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(content)})`);
-  assert.deepEqual(result, { restored: 'pending', pendingGrey: true, groupWarning: true, negative: 'absent', negativeGrey: false,
+  assert.deepEqual(result, { restored: 'unverified', pendingGrey: false, cachedWarning: true, groupWarning: true, negative: 'absent', negativeGrey: false,
     unchangedWrites: 0, afterPendingWrites: 2, recoveredWrite: 1, lateCleanupPreserved: true, invalidDiscarded: true, unrelated: 'keep' });
   console.log('Note action session integration passed (reload owner/DOM, negative read, unchanged writes, blocked storage and late cleanup).');
 };

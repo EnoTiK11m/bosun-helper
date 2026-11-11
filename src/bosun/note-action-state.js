@@ -122,16 +122,20 @@
         if (previousStatus !== action.status || previousNote !== action.note || previousUser !== action.hasUserComment ||
           !sameHistory(previousHistory, action.lastHistory)) revision++;
       }
-      return Object.freeze({ status: action.restored && action.status !== 'pending' ? 'unverified' : action.status, type: action.type,
+      return Object.freeze({ status: action.restored ? 'unverified' : action.status, type: action.type,
         ...(action.type === 'note' ? { note: action.restored ? 'unknown' : action.note,
           hasUserComment: !action.restored && action.hasUserComment } : {}) });
     }
 
     function status(id, key) {
       const value = actions.get(pair(id, key));
-      return value ? Object.freeze({ type: value.type, status: value.restored && value.status !== 'pending' ? 'unverified' : value.status }) : null;
+      return value ? Object.freeze({ type: value.type, status: value.restored ? 'unverified' : value.status }) : null;
     }
-    function hasPending(id) { return byId.get(id)?.status === 'pending'; }
+    function hasPending(id) {
+      const value = byId.get(id);
+      // Доступный странице кеш не подтверждает успешный native POST в текущем документе.
+      return value?.status === 'pending' && !value.restored;
+    }
     function clear() { contexts = new Map(); actions.clear(); byId.clear(); revision++; }
 
     const validOrigin = () => typeof origin === 'string' && origin.length <= 500 && /^https:\/\/[^/?#@\s]+$/.test(origin);

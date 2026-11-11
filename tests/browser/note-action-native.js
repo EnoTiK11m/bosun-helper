@@ -139,7 +139,7 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
     const reloaded = client.once('Page.loadEventFired'); await client.send('Page.reload', { ignoreCache: true }); await reloaded;
     isolated = await findIsolated(); await value(client, setupSource, isolated);
     assert.notEqual(await value(client, '__nativeDocument'), beforeReload, 'Reload reused the old document');
-    assert.equal(await value(client, '__noteNative.actions.status("1","synthetic.note{host=node-1}").status', isolated), 'pending');
+    assert.equal(await value(client, '__noteNative.actions.status("1","synthetic.note{host=node-1}").status', isolated), 'unverified');
     assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'absent', 'F5 accepted an old Note as the new action');
     await click('success', 1);
     notes.push({ Type: 'Note', Time: '2026-01-01T00:00:01.123456789Z', User: 'synthetic-user', Message: 'synthetic second note' });

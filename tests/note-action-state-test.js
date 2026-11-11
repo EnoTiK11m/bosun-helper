@@ -200,9 +200,13 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
 {
   const h = create(row([note()])); h.capture(); h.owner.accept(h.receipt());
   const cache = copy(h.owner.exportCache()), raw = JSON.stringify(cache), restored = create();
+  const untrustedPageCache = create(); assert.equal(untrustedPageCache.owner.restoreCache(raw), true);
+  assert.equal(untrustedPageCache.owner.hasPending('1'), false,
+    'Page-writable session data alone authorized the provisional grey marker without a native receipt');
   assert.equal(cache.origin, 'https://bosun.example.test'); assert.equal(cache.contexts.length, 1); assert.equal(cache.actions.length, 1);
   assert.ok(!/Message|User|synthetic note|RawRuleConf/.test(raw), 'Cache retained raw action fields');
-  assert.equal(restored.owner.restoreCache(raw), true); assert.equal(restored.owner.hasPending('1'), true);
+  assert.equal(restored.owner.restoreCache(raw), true); assert.equal(restored.owner.hasPending('1'), false);
+  assert.equal(restored.owner.status('1', row().AlertKey).status, 'unverified');
   assert.equal(restored.owner.restoreCache(raw), false, 'Repeated restore replaced current state');
   const cleared = create(); cleared.owner.clear();
   assert.equal(cleared.owner.restoreCache(raw), false, 'Late restore revived cleaned action state');
@@ -223,7 +227,7 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   const withContext = create(); assert.equal(withContext.owner.restoreCache(JSON.stringify(before.owner.exportCache())), true);
   assert.equal(withContext.owner.accept(withContext.receipt()), 1, 'Reload lost a valid pre-action identity context');
   const atBoundary = create(); atBoundary.clock(600250);
-  assert.equal(atBoundary.owner.restoreCache(raw), true); assert.equal(atBoundary.owner.hasPending('1'), true);
+  assert.equal(atBoundary.owner.restoreCache(raw), true); assert.equal(atBoundary.owner.status('1', row().AlertKey).status, 'unverified');
   assert.equal(atBoundary.owner.exportCache().contexts.length, 0, 'New serialization extended context TTL');
   atBoundary.clock(600251); assert.equal(atBoundary.owner.exportCache(), null, 'Save extended action TTL');
   const expired = create(); expired.clock(600301); assert.equal(expired.owner.restoreCache(raw), false);
