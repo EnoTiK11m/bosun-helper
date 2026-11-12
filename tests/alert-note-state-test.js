@@ -100,6 +100,32 @@ testOmittedActions();
   const uninterrupted = make(); uninterrupted.update(payload([row([note])]), { completeResponse: true });
   assert.equal(uninterrupted.update(payload([changed]), { completeResponse: true }).getById('id:501').note, 'present');
   console.log('Note continuity passed (uncertainty, exact identity, negative proof, duplicates and reopened reaction).');
+  const acknowledgedOwner = make();
+  let previousRecord = null;
+  for (const actions of [[note], [note, note], [{ ...note, Time: '2026-01-01T00:00:00.000000001Z' }],
+    [{ ...note, Cancelled: true }], [{ ...note, Time: 'unparseable synthetic time' }]]) {
+    const value = () => ({ Groups: { NeedAck: [], Acknowledged: [{ Children: [row(JSON.parse(JSON.stringify(actions)))] }] } });
+    const first = acknowledgedOwner.update(value(), { completeResponse: true }).getById('id:501', 'Acknowledged');
+    if (previousRecord) assert.notStrictEqual(first, previousRecord, 'Changed scalar proof must create a new record');
+    const second = acknowledgedOwner.update(value(), { completeResponse: true }).getById('id:501', 'Acknowledged');
+    assert.strictEqual(first, second, 'Equal scalar proof must reuse the record');
+    previousRecord = second;
+  }
+  const proofActions = [[], [note], [note, note], [{ ...note, Time: '2026-01-01T00:00:00.000000001Z' }],
+    [{ ...note, Cancelled: true }], [note, { ...note, Time: '2026-01-01T00:00:01Z', Cancelled: true }],
+    [{ ...note, Time: 'unparseable synthetic time' }]];
+  const proofs = proofActions.map(actions => data.getNoteActionHistory(row(actions), { completeResponse: true }));
+  for (const before of proofs) for (const after of proofs) {
+    let proof = before;
+    const owner = context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+      getIdentity: data.getNoteActionIdentity, readHistory: () => proof, normalizeChildren: x => x || [],
+      getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+      getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => 1000 });
+    const value = () => ({ Groups: { NeedAck: [], Acknowledged: [{ Children: [row([note])] }] } });
+    const first = owner.update(value(), { completeResponse: true }).getById('id:501', 'Acknowledged'); proof = after;
+    const second = owner.update(value(), { completeResponse: true }).getById('id:501', 'Acknowledged');
+    assert.equal(first === second, JSON.stringify(before) === JSON.stringify(after), 'Scalar proof equality must match canonical JSON equality');
+  }
 }
 {
   const owner = context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,

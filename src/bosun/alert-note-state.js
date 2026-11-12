@@ -4,6 +4,11 @@
   const CACHE_TTL_MS = 10 * 60 * 1000;
   const CACHE_LIMIT = 2000;
   const strongCacheIdentity = value => typeof value === 'string' && value.length <= 1000 && /^(?:id:|ak:|grp-ak:).+/.test(value);
+  const sameTuple = (a, b) => a === b || Boolean(a && b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
+  // Proof содержит только счётчики и временные tuples; сериализация для сравнения не требуется.
+  const sameHistory = (a, b) => a === b || Boolean(a && b && a.known === b.known && (!a.known ||
+    a.total === b.total && a.active === b.active && a.timesKnown === b.timesKnown &&
+    sameTuple(a.maxAll, b.maxAll) && sameTuple(a.maxActive, b.maxActive)));
 
   function createRestoredView(fields, records, isCurrent) {
     return Object.freeze({ ...fields, status: 'unverified', complete: false,
@@ -120,7 +125,7 @@
               (a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2])));
           if (newNote) { requiresReaction = false; epochHistory = null; note = 'present'; }
           else note = after?.known && before?.known && (after.active === 0 || after.timesKnown && before.timesKnown &&
-            JSON.stringify(after) === JSON.stringify(before)) ? 'absent' : 'unknown';
+            sameHistory(after, before)) ? 'absent' : 'unknown';
         }
         if (section === 'Acknowledged' && !actionHistory?.known && sameAlert) actionHistory = prior.actionHistory;
         if (section !== 'Acknowledged') actionHistory = null;
@@ -132,8 +137,8 @@
           (prior.note === 'present' || prior.displayNote === 'present') ? 'present' : note;
         const record = prior && prior.note === note && prior.severity === severity &&
           prior.alertKey === alertKey && prior.displayNote === displayNote &&
-          prior.requiresReaction === requiresReaction && JSON.stringify(prior.epochHistory) === JSON.stringify(epochHistory) &&
-          JSON.stringify(prior.actionHistory) === JSON.stringify(actionHistory) &&
+          prior.requiresReaction === requiresReaction && sameHistory(prior.epochHistory, epochHistory) &&
+          sameHistory(prior.actionHistory, actionHistory) &&
           prior.hasUserComment === hasUserComment && prior.reason === reason && prior.section === first.section &&
           (!actionState || (prior.historicalNote ?? prior.note) === historicalNote && prior.reactionStatus === reaction?.status && prior.reactionType === reaction?.type)
           ? prior : Object.freeze({ identity, section: first.section, note, displayNote, alertKey, requiresReaction, epochHistory,
