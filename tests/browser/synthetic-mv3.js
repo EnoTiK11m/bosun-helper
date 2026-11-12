@@ -508,6 +508,15 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const paired = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read' });
     assert.equal(JSON.parse(paired.raw).requestStartedAt, stamp - 80);
     assert.equal(JSON.parse(paired.actions).actions[0][8], 'absent', 'Restart lost atomic context/action state');
+    const historical = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: stamp - 200 });
+    assert.equal(historical.ok, true);
+    assert.deepEqual(JSON.parse(historical.raw), JSON.parse(contextPacket(stamp - 250, stamp - 240)), 'Cold native query used post-action evidence');
+    assert.equal(historical.actions, paired.actions, 'Historical context was not paired with the same native ledger');
+    assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: stamp - 241 })).raw, null);
+    assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: Date.now() + 60000 })).ok, false);
+    assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: stamp, raw: paired.raw })).ok, false);
+    assert.equal((await causalSend({ protocol: 'bosun-note-actions-v1', operation: 'read-before', startedAt: stamp })).ok, false);
+    assert.equal((await value(ledgerStorage.client, `chrome.runtime.sendMessage({protocol:"bosun-note-context-v1",operation:"read-before",startedAt:${stamp}})`)).ok, false);
     assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read', raw: paired.raw })).ok, false);
     assert.equal((await value(ledgerStorage.client, 'chrome.runtime.sendMessage({protocol:"bosun-note-context-v1",operation:"read"})')).ok, false);
     assert.equal(causalProbe.alertsRequests, 0, 'Context/action storage added API polling to the action page');

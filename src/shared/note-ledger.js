@@ -322,9 +322,10 @@
       });
       if (masked) entry.state.mergeLedger(JSON.stringify(cache), { live: true });
     }
-    function request(origin, raw, kind = 'actions') {
+    function request(origin, raw, kind = 'actions', beforeAt) {
       if (!originValid(origin)) return Promise.resolve({ ok: false, reason: 'origin' });
       if (!['actions', 'context'].includes(kind) || raw !== undefined && (typeof raw !== 'string' || raw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
+      if (beforeAt !== undefined && (kind !== 'context' || raw !== undefined || !Number.isFinite(beforeAt) || beforeAt < 0)) return Promise.resolve({ ok: false, reason: 'schema' });
       if (pending >= 16) return Promise.resolve({ ok: false, reason: 'busy' });
       pending++;
       const task = queue.then(async () => {
@@ -335,7 +336,9 @@
           return legacy.request(origin, raw);
         }
         // Один срез времени на транзакцию: proof не исчезает на границе TTL между validate и replay.
-        const clock = now(), entries = load(snapshot, clock); let entry = entries.find(item => item.origin === origin);
+        const clock = now();
+        if (beforeAt !== undefined && beforeAt > clock) return { ok: false, reason: 'schema' };
+        const entries = load(snapshot, clock); let entry = entries.find(item => item.origin === origin);
         if (raw !== undefined) {
           if (!entry) { entry = { origin, raw: null, history: [], lost: null, guarded: [], aware: kind === 'context', state: createState({ origin, now: () => clock }) }; entries.push(entry); }
           if (kind === 'context') {
@@ -376,8 +379,15 @@
         if (snapshot?.version !== 2 && raw === undefined &&
           !snapshot?.entries?.some(item => ['history', 'lost', 'guarded'].some(key => Object.hasOwn(item, key)))) next.version = snapshot?.version || 1;
         if (JSON.stringify(next) !== JSON.stringify(snapshot || { version: 1, entries: [] })) await write(ACTION_KEY, next);
-        if (raw === undefined) return kind === 'context' ? { ok: true, raw: entry?.history.at(-1) || null, actions: entry?.raw || null }
-          : { ok: true, raw: entry?.raw || null };
+        if (raw === undefined) {
+          if (kind === 'actions') return { ok: true, raw: entry?.raw || null };
+          let contextRaw = null;
+          // Для cold native receipt подходит только окно, завершившееся до начала POST.
+          for (let i = (entry?.history.length || 0) - 1; i >= 0; i--) {
+            if (beforeAt === undefined || parse(entry.history[i]).observedAt <= beforeAt) { contextRaw = entry.history[i]; break; }
+          }
+          return { ok: true, raw: contextRaw, actions: entry?.raw || null };
+        }
         return { ok: true, changed };
       }).catch(() => ({ ok: false, reason: 'storage' }));
       queue = task.then(() => { snapshot = undefined; pending--; });

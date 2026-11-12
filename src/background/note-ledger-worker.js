@@ -41,18 +41,21 @@ importScripts('../../config.js', '../bosun/note-action-state.js', '../bosun/aler
     let origin;
     try {
       const url = new URL(sender.url);
+      const readBefore = message.protocol === api.CONTEXT_PROTOCOL && message.operation === 'read-before';
       if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
         url.protocol !== 'https:' || !globalThis.BosunHelperLocalConfig?.bosunHosts?.some(host => typeof host === 'string' && host.trim().toLowerCase() === url.host) ||
         (typeof sender.origin === 'string' && sender.origin !== url.origin) ||
-        !['read', 'write'].includes(message.operation) ||
+        !['read', 'write'].includes(message.operation) && !readBefore ||
+        readBefore && (!Number.isFinite(message.startedAt) || message.startedAt < 0) ||
         (message.operation === 'write' && typeof message.raw !== 'string')) throw Error('sender');
       origin = url.origin;
       if ([api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message.protocol) && Object.keys(message).some(key =>
-        !(message.operation === 'write' ? ['protocol', 'operation', 'raw'] : ['protocol', 'operation']).includes(key))) throw Error('sender');
+        !(message.operation === 'write' ? ['protocol', 'operation', 'raw'] : readBefore ? ['protocol', 'operation', 'startedAt'] : ['protocol', 'operation']).includes(key))) throw Error('sender');
     } catch (_) { respond({ ok: false, reason: 'sender' }); return; }
     const selected = [api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message.protocol) ? actionStore : store;
     void selected.request(origin, message.operation === 'write' ? message.raw : undefined,
-      message.protocol === api.CONTEXT_PROTOCOL ? 'context' : 'actions').then(respond, () => respond({ ok: false, reason: 'storage' }));
+      message.protocol === api.CONTEXT_PROTOCOL ? 'context' : 'actions',
+      message.operation === 'read-before' ? message.startedAt : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
     return true;
   });
 })();

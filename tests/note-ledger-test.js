@@ -141,6 +141,19 @@ async function workerCases() {
     requestStartedAt: Date.now() - 10, conflicted: false, truncated: false, contexts: [] });
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw })).ok, true);
   assert.equal(JSON.parse((await invoke({ protocol: contextProtocol, operation: 'read' })).raw).version, 1);
+  const contextAt = JSON.parse(contextRaw).observedAt;
+  const earlier = await invoke({ protocol: contextProtocol, operation: 'read-before', startedAt: contextAt });
+  assert.equal(earlier.ok, true);
+  assert.equal(JSON.parse(earlier.raw).observedAt, contextAt);
+  for (const message of [
+    { protocol: contextProtocol, operation: 'read-before' },
+    { protocol: contextProtocol, operation: 'read-before', startedAt: contextAt, raw: contextRaw },
+    { protocol: contextProtocol, operation: 'read-before', startedAt: -1 },
+    { protocol: contextProtocol, operation: 'read-before', startedAt: '1' },
+    { protocol: actionProtocol, operation: 'read-before', startedAt: contextAt },
+    { protocol: contextProtocol, operation: 'read', startedAt: contextAt }
+  ]) assert.equal((await invoke(message)).ok, false);
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'read-before', startedAt: contextAt }, { ...sender, frameId: 1 })).ok, false);
   assert.equal(JSON.parse((await invoke({ protocol: actionProtocol, operation: 'read' })).raw).actions.length, 1);
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'read', raw: contextRaw })).ok, false);
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'read' }, { ...sender, frameId: 1 })).ok, false);
@@ -275,6 +288,36 @@ async function causalStoreCases() {
     conflicted: false, truncated: false, contexts: [['1', 'synthetic.action{node=1}', active ? 'present' : 'absent',
       { known: true, total: active, active, timesKnown: true, maxAll: active ? [0, 0, 1] : null, maxActive: active ? [0, 0, 1] : null }]] });
   const before = frame(clock - 250, clock - 240, 1), after = frame(clock - 80, clock - 70, 1);
+  let queryValue, queryClock = clock;
+  const queryOptions = { ...options, now: () => queryClock, read: async () => queryValue,
+    write: async (_key, next) => { queryValue = next; } };
+  const queryStore = api.createCausalStore(queryOptions);
+  await queryStore.request(origin, after, 'context'); await queryStore.request(origin, before, 'context');
+  await queryStore.request(origin, actionRaw(clock, 1, origin, 'confirmed'));
+  const preAction = await queryStore.request(origin, undefined, 'context', clock - 200);
+  assert.equal(preAction.raw, before, 'Cold receipt received a post-action window instead of retained pre-action proof');
+  assert.equal(JSON.parse(preAction.actions).actions[0][8], 'absent', 'Pre-action query lost the atomic native ledger');
+  assert.equal((await queryStore.request(origin, undefined, 'context', clock - 240)).raw, before);
+  assert.equal((await queryStore.request(origin, undefined, 'context', clock - 241)).raw, null);
+  assert.equal((await queryStore.request(origin, undefined, 'context')).raw, after, 'Historical query replaced the latest context');
+  const [, serialQuery] = await Promise.all([
+    queryStore.request(origin, actionRaw(clock, 2)),
+    queryStore.request(origin, undefined, 'context', clock - 200),
+    queryStore.request(origin, actionRaw(clock, 3))
+  ]);
+  assert.deepEqual(JSON.parse(serialQuery.actions).actions.map(row => row[0]).sort(), ['1', '2'], 'Historical query crossed a later queued native write');
+  assert.equal(JSON.parse((await queryStore.request(origin)).raw).actions.length, 3);
+  const queryPreserved = JSON.stringify(queryValue);
+  for (const at of [NaN, Infinity, null, -1, '1', clock + 1]) {
+    assert.equal((await queryStore.request(origin, undefined, 'context', at)).ok, false);
+    assert.equal(JSON.stringify(queryValue), queryPreserved);
+  }
+  assert.equal((await queryStore.request(origin, undefined, 'actions', clock)).ok, false);
+  assert.equal((await queryStore.request(origin, before, 'context', clock)).ok, false);
+  for (let i = 0; i < 8; i++) await queryStore.request(origin, frame(clock - 190 + i * 10, clock - 189 + i * 10, 1), 'context');
+  assert.equal((await queryStore.request(origin, undefined, 'context', clock - 200)).raw, null, 'Eviction substituted a later window for missing history');
+  queryClock += 600001;
+  assert.equal((await api.createCausalStore(queryOptions).request(origin, undefined, 'context', clock)).raw, null, 'Expired proof survived restart');
   let normalizedValue, owners = 0;
   const normalizedStore = api.createCausalStore({ ...options, read: async () => normalizedValue,
     write: async (_key, next) => { normalizedValue = next; }, createState: settings => { owners++; return createState(settings); } });
@@ -354,6 +397,7 @@ async function causalStoreCases() {
   const blocked = api.createCausalStore({ ...options, read: () => new Promise(resolve => { release = resolve; }) });
   const queued = Array.from({ length: 16 }, (_, i) => blocked.request(origin, undefined, i % 2 ? 'context' : 'actions'));
   await settle(); assert.equal((await blocked.request(origin)).reason, 'busy');
+  assert.equal((await blocked.request(origin, undefined, 'context', clock)).reason, 'busy', 'Historical reads bypassed the common queue limit');
   for (let i = 0; i < 16; i++) { release(undefined); await settle(); }
   await Promise.all(queued);
   let edgeValue = { version: 2, entries: [{ origin, raw: null, history: [frame(90, 100, 1)] }] }, ticks = 0;
