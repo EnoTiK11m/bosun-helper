@@ -344,12 +344,17 @@
             try { frame = contextPacket(origin, raw, clock); } catch (_) { return { ok: false, reason: 'schema' }; }
             entry.state.mergeContextLedger(raw);
             const index = entry.history.findIndex(item => order(parse(item), frame) === 0);
-            const merged = createState({ origin, now: () => clock });
-            if (index >= 0) merged.mergeContextLedger(entry.history[index]);
-            merged.mergeContextLedger(raw); const normalized = merged.exportContextLedger();
-            entry.state.mergeContextLedger(JSON.stringify(normalized));
+            // Новое окно уже нормализовано валидатором; объединение нужно только для частей одного окна.
+            let normalized = frame;
+            if (index >= 0) {
+              const merged = createState({ origin, now: () => clock });
+              merged.mergeContextLedger(entry.history[index]);
+              merged.mergeContextLedger(raw); normalized = merged.exportContextLedger();
+            }
+            const normalizedRaw = JSON.stringify(normalized);
+            entry.state.mergeContextLedger(normalizedRaw);
             if (index >= 0) entry.history.splice(index, 1);
-            entry.history.push(JSON.stringify(normalized)); entry.history.sort((a, b) => order(parse(a), parse(b)));
+            entry.history.push(normalizedRaw); entry.history.sort((a, b) => order(parse(a), parse(b)));
           } else {
             const candidate = createState({ origin, now: () => clock });
             if (!candidate.mergeLedger(raw, { live: true })) return { ok: false, reason: 'schema' };

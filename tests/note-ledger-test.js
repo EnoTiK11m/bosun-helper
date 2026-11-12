@@ -275,6 +275,26 @@ async function causalStoreCases() {
     conflicted: false, truncated: false, contexts: [['1', 'synthetic.action{node=1}', active ? 'present' : 'absent',
       { known: true, total: active, active, timesKnown: true, maxAll: active ? [0, 0, 1] : null, maxActive: active ? [0, 0, 1] : null }]] });
   const before = frame(clock - 250, clock - 240, 1), after = frame(clock - 80, clock - 70, 1);
+  let normalizedValue, owners = 0;
+  const normalizedStore = api.createCausalStore({ ...options, read: async () => normalizedValue,
+    write: async (_key, next) => { normalizedValue = next; }, createState: settings => { owners++; return createState(settings); } });
+  const unsorted = JSON.parse(before);
+  unsorted.contexts.unshift(['2', 'synthetic.action{node=2}', 'absent', JSON.parse(frame(clock - 250, clock - 240)).contexts[0][3]]);
+  const canonical = createState({ origin, now: () => clock });
+  assert.equal(canonical.mergeContextLedger(JSON.stringify(unsorted)), true);
+  assert.equal((await normalizedStore.request(origin, JSON.stringify(unsorted), 'context')).ok, true);
+  assert.equal(normalizedValue.entries[0].history[0], JSON.stringify(canonical.exportContextLedger()), 'A new window changed canonical history');
+  assert.equal(owners, 2, 'A new window allocated another owner after validation already produced its canonical packet');
+  const fragment = JSON.parse(before); fragment.truncated = true;
+  assert.equal((await normalizedStore.request(origin, JSON.stringify(fragment), 'context')).ok, true);
+  assert.equal(normalizedValue.entries[0].history[0], JSON.stringify(canonical.exportContextLedger()), 'Same-window fragment erased complete history');
+  fragment.contexts[0][3].maxActive = [1, 0, 1]; fragment.contexts[0][3].maxAll = [1, 0, 1];
+  assert.equal((await normalizedStore.request(origin, JSON.stringify(fragment), 'context')).ok, true);
+  assert.equal(JSON.parse(normalizedValue.entries[0].history[0]).conflicted, true, 'A same-window conflict was bypassed');
+  const preservedNormalization = JSON.stringify(normalizedValue), invalidFrame = JSON.parse(after);
+  invalidFrame.contexts[0][3].active = -1;
+  assert.equal((await normalizedStore.request(origin, JSON.stringify(invalidFrame), 'context')).reason, 'schema');
+  assert.equal(JSON.stringify(normalizedValue), preservedNormalization, 'Invalid proof changed stored history');
   for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
     value = undefined;
     const operations = [() => store.request(origin, actionRaw(clock, 1, origin, 'confirmed')),
