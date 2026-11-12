@@ -140,10 +140,11 @@
           prior.requiresReaction === requiresReaction && sameHistory(prior.epochHistory, epochHistory) &&
           sameHistory(prior.actionHistory, actionHistory) &&
           prior.hasUserComment === hasUserComment && prior.reason === reason && prior.section === first.section &&
-          (!actionState || (prior.historicalNote ?? prior.note) === historicalNote && prior.reactionStatus === reaction?.status && prior.reactionType === reaction?.type)
+          prior.historicalNote === historicalNote &&
+          (!actionState || prior.reactionStatus === reaction?.status && prior.reactionType === reaction?.type)
           ? prior : Object.freeze({ identity, section: first.section, note, displayNote, alertKey, requiresReaction, epochHistory,
-            actionHistory, severity, hasUserComment, reason, revision: ++revision,
-            ...(reaction ? { historicalNote, reactionStatus: reaction.status, reactionType: reaction.type } : {}) });
+            actionHistory, severity, hasUserComment, reason, historicalNote, revision: ++revision,
+            ...(reaction ? { reactionStatus: reaction.status, reactionType: reaction.type } : {}) });
         records[section].set(identity, record);
         for (const member of members) byEntity[section].set(member.entity, record);
         if (section === 'NeedAck') {

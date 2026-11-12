@@ -158,7 +158,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
       const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
       const actions = BosunHelperNoteActionState.createNoteActionState({ getIdentity: data.getNoteActionIdentity,
-        readHistory: data.getNoteActionHistory, normalizeChildren: value => value || [] });
+        readHistory: data.getNoteActionHistory, normalizeChildren: value => value || [], origin: 'https://bosun.example.test' });
       const owner = BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions,
         readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
         getChildStableKey: row => 'id:' + row.State.Id, getGroupStableKey: row => 'id:' + row.State.Id,
@@ -169,11 +169,24 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
           Time: '2026-01-01T00:00:00.123456789Z', Message: 'synthetic private text' }] } };
         const body = { Groups: { NeedAck: [{ Children: [row] }], Acknowledged: [] } };
         const now = Date.now();
-        const view = owner.update(body, { observedAt: now - 10, completeResponse: true, sourceVersion: 1 });
+        const view = owner.update(body, { observedAt: now - 10, requestStartedAt: now - 20, completeResponse: true, sourceVersion: 1 });
         if (owner.captureActionContext() !== 1) throw Error('Missing action GC context');
+        const raw = JSON.stringify(actions.exportContextLedger()), parsedRefs = [];
+        const imported = BosunHelperNoteActionState.createNoteActionState({ origin: 'https://bosun.example.test' });
+        const originalParse = JSON.parse; let parsedPin;
+        JSON.parse = function (text) {
+          const value = originalParse(text);
+          if (text === raw) {
+            parsedRefs.push(new WeakRef(value), new WeakRef(value.contexts), new WeakRef(value.contexts[0]), new WeakRef(value.contexts[0][3]));
+            parsedPin = value.contexts[0][3];
+          }
+          return value;
+        };
+        try { if (!imported.mergeContextLedger(raw)) throw Error('Missing trusted context import'); }
+        finally { JSON.parse = originalParse; }
         actions.accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [row.AlertKey], startedAt: now - 5, completedAt: now - 1 });
         refs.push(new WeakRef(body), new WeakRef(row), new WeakRef(row.State.Actions), new WeakRef(row.State.Actions[0]));
-        globalThis.__actionGc = { owner, actions, refs, view, pinned: row.State.Actions[0] };
+        globalThis.__actionGc = { owner, actions, refs, view, pinned: row.State.Actions[0], imported, parsedRefs, parsedPin };
         owner.clear({ preserveActionContext: true });
       }
       capture();
@@ -183,6 +196,12 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.pinned = null; void 0'); await collect();
     assert.deepEqual(await actionAlive(), [false, false, false, false], 'Pending action context retained raw body/history/message objects');
     assert.equal(await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.actions.hasPending("1")'), true);
+    const parsedAlive = () => evaluate(client, '__noteGcFrame.contentWindow.__actionGc.parsedRefs.map(ref => Boolean(ref.deref()))');
+    await collect(); assert.deepEqual(await parsedAlive(), [false, false, false, true], 'Imported context must retain copied scalar proof only');
+    await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.parsedPin = null; void 0'); await collect();
+    assert.deepEqual(await parsedAlive(), [false, false, false, false], 'Context watermark retained the decoded packet rows');
+    assert.equal(await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.imported.hasPending("1")'), false);
+    assert.equal(await evaluate(client, '(()=>{const owner=__noteGcFrame.contentWindow.__actionGc.imported;owner.clear();return owner.exportContextLedger()===null})()'), true);
   } finally { await evaluate(client, '__noteGcFrame.remove(); delete globalThis.__noteGcFrame'); }
   console.log('Shared Note state Chromium passed (48 rows/unknown, same view, one scan, follower read-only, mutation/reorder and cleanup).');
 };

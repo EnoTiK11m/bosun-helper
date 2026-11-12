@@ -58,6 +58,150 @@ function create(initial = row(), options = {}) {
   return { owner, capture, receipt, describe, clock: value => clock = value };
 }
 {
+  const producer = create(); producer.capture([row()], { requestStartedAt: 90 });
+  const packet = producer.owner.exportContextLedger();
+  assert.equal(packet.version, 1); assert.equal(packet.contexts.length, 1);
+  const cold = create();
+  assert.equal(cold.owner.mergeContextLedger(JSON.stringify(packet)), true);
+  assert.equal(cold.owner.hasPending('1'), false, 'Context import alone must not create a native action');
+  assert.equal(cold.owner.accept(cold.receipt()), 1);
+  assert.equal(cold.describe(row([note()])).status, 'confirmed');
+  assert.equal(cold.owner.exportLedger().actions.length, 1);
+  const cached = create(); assert.equal(cached.owner.restoreCache(JSON.stringify(producer.owner.exportCache())), true);
+  assert.equal(cached.owner.exportContextLedger(), null, 'Page-writable context must not acquire trusted provenance');
+  const legacy = create(); legacy.capture();
+  assert.equal(legacy.owner.exportContextLedger(), null, 'Shared context requires the start of the actual API request');
+  const serialize = owner => JSON.stringify(owner.exportContextLedger());
+  const raw = serialize(producer.owner), revision = producer.owner.getCacheRevision();
+  assert.equal(producer.owner.mergeContextLedger(raw), false); assert.equal(producer.owner.getCacheRevision(), revision);
+  assert.equal(serialize(producer.owner), raw, 'Repeated trusted context must be idempotent');
+  assert.ok(!raw.includes('synthetic-user')); assert.ok(!raw.includes('synthetic note'));
+  const newer = create(row([note()])); newer.capture(undefined, { requestStartedAt: 140, observedAt: 150 });
+  const newerRaw = serialize(newer.owner), guarded = create();
+  assert.equal(guarded.owner.mergeContextLedger(newerRaw), true);
+  assert.equal(guarded.owner.mergeContextLedger(raw), false);
+  guarded.capture([row()], { requestStartedAt: 90, observedAt: 100 });
+  assert.equal(serialize(guarded.owner), newerRaw, 'Older local capture must not erase imported evidence');
+  assert.equal(guarded.owner.accept(guarded.receipt()), 1);
+  assert.equal(guarded.describe(row([note()])).status, 'absent', 'Older empty history falsely confirmed an old Note');
+  const conflicting = create(row([note()])); conflicting.capture(undefined, { requestStartedAt: 90 });
+  const conflictRaw = serialize(conflicting.owner), ambiguous = create();
+  assert.equal(ambiguous.owner.mergeContextLedger(raw), true); assert.equal(ambiguous.owner.mergeContextLedger(conflictRaw), true);
+  assert.equal(ambiguous.owner.exportContextLedger().conflicted, true);
+  assert.equal(ambiguous.owner.accept(ambiguous.receipt()), 0);
+  assert.equal(ambiguous.owner.mergeContextLedger(raw), false); assert.equal(ambiguous.owner.mergeContextLedger(conflictRaw), false);
+  assert.equal(ambiguous.owner.mergeContextLedger(newerRaw), true); assert.equal(ambiguous.owner.accept(ambiguous.receipt()), 1);
+  const empty = create(); empty.capture([], { requestStartedAt: 170, observedAt: 180 });
+  assert.equal(guarded.owner.mergeContextLedger(serialize(empty.owner)), true);
+  assert.equal(guarded.owner.exportContextLedger().contexts.length, 0);
+  assert.equal(guarded.owner.mergeContextLedger(newerRaw), false, 'Old snapshot resurrected a removed identity');
+  assert.equal(guarded.owner.accept(guarded.receipt({ sequence: 2 })), 0);
+  for (const mutate of [x => x.version = 2, x => x.extra = true, x => x.origin = 'https://other.example.test',
+    x => x.requestStartedAt = null, x => x.requestStartedAt = 101, x => x.observedAt = 301, x => x.conflicted = 1,
+    x => x.conflicted = true, x => x.truncated = 'true', x => x.contexts.push(copy(x.contexts[0])), x => x.contexts[0].push(1),
+    x => x.contexts[0][0] = '01', x => x.contexts[0][2] = 'unknown', x => x.contexts[0][3] = { known: false, extra: 1 },
+    x => x.contexts[0][3] = { known: true }]) {
+    const bad = copy(packet); mutate(bad); const target = create();
+    target.owner.mergeContextLedger(newerRaw); const before = serialize(target.owner), rev = target.owner.getCacheRevision();
+    assert.equal(target.owner.mergeContextLedger(JSON.stringify(bad)), false);
+    assert.equal(serialize(target.owner), before); assert.equal(target.owner.getCacheRevision(), rev);
+  }
+  const delayed = create(); delayed.clock(600100); assert.equal(delayed.owner.mergeContextLedger(raw), true);
+  delayed.clock(600101); assert.equal(delayed.owner.exportContextLedger(), null);
+  assert.equal(delayed.owner.accept(delayed.receipt({ startedAt: 600050, completedAt: 600100 })), 0);
+  assert.equal(delayed.owner.mergeContextLedger(raw), false);
+  const rollback = create(undefined, { now: (() => { let count = 0; return () => ++count === 1 ? 300 : 99; })() });
+  assert.equal(rollback.owner.mergeContextLedger(raw), false); assert.equal(rollback.owner.getCacheRevision(), 0);
+  const oversized = create(); oversized.capture(Array.from({ length: 2000 }, (_, i) => row([], i + 1, 'synthetic.' + 'x'.repeat(2025) + i)), { requestStartedAt: 90 });
+  const bounded = serialize(oversized.owner); assert.ok(bounded.length <= context.BosunHelperNoteActionState.MAX_CACHE_RAW);
+  assert.ok(oversized.owner.exportContextLedger().contexts.length > 0 && oversized.owner.exportContextLedger().contexts.length < 2000);
+  oversized.owner.mergeContextLedger(bounded);
+  assert.equal(oversized.owner.exportContextLedger().conflicted, false, 'Own bounded echo must preserve full local context');
+  assert.equal(oversized.owner.exportContextLedger().truncated, true);
+  const boundedTarget = create(); assert.equal(boundedTarget.owner.mergeContextLedger(bounded), true);
+  boundedTarget.owner.clear(); assert.equal(boundedTarget.owner.exportContextLedger(), null);
+  assert.equal(boundedTarget.owner.accept(boundedTarget.receipt()), 0);
+  const third = create(row([note(), note('2026-01-01T00:00:01Z')])); third.capture(undefined, { requestStartedAt: 90 });
+  const thirdRaw = serialize(third.owner), packets = [raw, conflictRaw, thirdRaw];
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const target = create(); for (const index of order) target.owner.mergeContextLedger(packets[index]);
+    assert.equal(target.owner.exportContextLedger().conflicted, true);
+    assert.equal(target.owner.exportContextLedger().contexts.length, 0);
+    assert.equal(target.owner.accept(target.receipt()), 0);
+  }
+  const postAction = create(row([note()])); postAction.capture(undefined, { requestStartedAt: 260, observedAt: 270 });
+  const postActionRaw = serialize(postAction.owner);
+  const inFlight = create(); inFlight.capture([row()], { requestStartedAt: 90 }); inFlight.owner.accept(inFlight.receipt());
+  const fence = JSON.stringify(inFlight.owner.exportLedger()); inFlight.owner.mergeContextLedger(postActionRaw);
+  assert.equal(JSON.stringify(inFlight.owner.exportLedger()), fence, 'Context import rewrote an in-flight native fence');
+  assert.equal(inFlight.owner.hasPending('1'), true);
+  assert.equal(inFlight.describe(row([note()])).status, 'confirmed');
+  const delayedOldRequest = copy(packet); delayedOldRequest.requestStartedAt = 80; delayedOldRequest.observedAt = 190;
+  const windowGuard = create(); windowGuard.owner.mergeContextLedger(newerRaw);
+  assert.equal(windowGuard.owner.mergeContextLedger(JSON.stringify(delayedOldRequest)), false);
+  assert.equal(serialize(windowGuard.owner), newerRaw, 'Later receipt from an older request replaced a newer context');
+  let brokenClock = false;
+  const broken = create(undefined, { now: () => { if (brokenClock) throw Error('synthetic clock'); return 300; } });
+  broken.capture([row()], { requestStartedAt: 90 }); brokenClock = true;
+  assert.equal(broken.owner.exportContextLedger(), null); assert.equal(broken.owner.mergeContextLedger(raw), false);
+  const partialA = copy(packet), partialB = copy(packet);
+  partialA.truncated = true; partialB.truncated = true;
+  partialB.contexts[0][0] = '2'; partialB.contexts[0][1] = 'synthetic.other{}';
+  const partialOwner = create();
+  assert.equal(partialOwner.owner.mergeContextLedger(JSON.stringify(partialA)), true);
+  assert.equal(partialOwner.owner.mergeContextLedger(JSON.stringify(partialB)), true);
+  assert.equal(partialOwner.owner.exportContextLedger().contexts.length, 2);
+  const conflictPartial = copy(partialB); conflictPartial.contexts[0][3] = history(row([note()]));
+  assert.equal(partialOwner.owner.mergeContextLedger(JSON.stringify(conflictPartial)), true);
+  assert.equal(partialOwner.owner.exportContextLedger().conflicted, true, 'Partial packets must not relax conflicting proof guards');
+  const partialOwnerReverse = create(); partialOwnerReverse.owner.mergeContextLedger(JSON.stringify(partialB));
+  partialOwnerReverse.owner.mergeContextLedger(JSON.stringify(partialA));
+  const completeUnion = copy(packet); completeUnion.contexts.push(copy(partialB.contexts[0]));
+  assert.equal(partialOwnerReverse.owner.mergeContextLedger(JSON.stringify(completeUnion)), true);
+  assert.equal(partialOwnerReverse.owner.exportContextLedger().truncated, false);
+  assert.equal(partialOwnerReverse.owner.exportContextLedger().contexts.length, 2);
+  for (const advance of [false, true]) {
+    const target = create(); target.capture([row()], { requestStartedAt: 90 }); target.owner.accept(target.receipt());
+    assert.equal(target.describe(row([note()])).status, 'confirmed');
+    if (advance) target.owner.mergeContextLedger(postActionRaw);
+    assert.equal(target.owner.mergeContextLedger(conflictRaw), true);
+    assert.equal(target.owner.status('1', row().AlertKey).status, 'unverified', 'Conflicting pre-action proof must invalidate its native confirmation');
+    assert.equal(target.owner.exportLedger().actions[0][11], null);
+  }
+  const refined = create(); refined.capture([row()], { requestStartedAt: 90 }); refined.owner.accept(refined.receipt());
+  assert.equal(refined.describe(row([note()])).status, 'confirmed');
+  const beforeRefine = refined.owner.exportLedger().actions[0];
+  assert.equal(refined.owner.mergeContextLedger(newerRaw), true);
+  assert.equal(refined.owner.status('1', row().AlertKey).status, 'absent', 'Later delivered pre-POST context must prevent confirmation by an already existing Note');
+  const afterRefine = refined.owner.exportLedger().actions[0];
+  for (const index of [0, 1, 2, 3, 4, 5, 6, 7]) assert.equal(afterRefine[index], beforeRefine[index], 'Context refinement changed immutable native metadata');
+  assert.equal(afterRefine[15], 140); assert.equal(afterRefine[16], 150);
+  const setConflict = create(); setConflict.capture([row()], { requestStartedAt: 90 }); setConflict.owner.accept(setConflict.receipt());
+  setConflict.describe(row([note()])); setConflict.owner.mergeContextLedger(JSON.stringify(partialB));
+  assert.equal(setConflict.owner.status('1', row().AlertKey).status, 'unverified', 'Whole-window contradiction left a native baseline trusted');
+  const source = create(); source.capture([row()], { requestStartedAt: 90 }); source.owner.accept(source.receipt());
+  source.describe(row([note()])); const nativeRaw = JSON.stringify(source.owner.exportLedger());
+  const contextFirst = create(); contextFirst.owner.mergeContextLedger(newerRaw);
+  assert.equal(contextFirst.owner.mergeLedger(nativeRaw, { live: true }), true);
+  assert.equal(contextFirst.owner.status('1', row().AlertKey).status, 'absent', 'Context/action arrival order bypassed baseline refinement');
+  const conflictFirst = create(); conflictFirst.owner.mergeContextLedger(raw); conflictFirst.owner.mergeContextLedger(conflictRaw);
+  conflictFirst.owner.mergeLedger(nativeRaw, { live: true });
+  assert.equal(conflictFirst.owner.status('1', row().AlertKey).status, 'unverified', 'Late native fence ignored a retained context conflict');
+}
+{
+  const actions = create();
+  const notes = context.BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions.owner,
+    getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, readEvidence: data.getEntityNoteEvidence,
+    normalizeChildren: x => x || [], getChildStableKey: x => 'id:' + x.State.Id, getGroupStableKey: x => 'id:' + x.State.Id,
+    getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+  const entity = row([note()]), group = { Children: [entity] };
+  notes.update({ Groups: { NeedAck: [], Acknowledged: [group] } }, { completeResponse: true, observedAt: 100, requestStartedAt: 90 });
+  const reopened = notes.update({ Groups: { NeedAck: [group], Acknowledged: [] } }, { completeResponse: true, observedAt: 150, requestStartedAt: 140 });
+  assert.equal(reopened.getById('id:1').note, 'absent');
+  assert.equal(reopened.getById('id:1').historicalNote, 'present', 'Current reaction requirement must not replace historical API evidence');
+  notes.captureActionContext(); assert.equal(actions.owner.exportContextLedger().contexts[0][2], 'present');
+}
+{
   const h = create(); assert.equal(h.capture(), 1); assert.equal(h.owner.accept(h.receipt()), 1);
   assert.equal(h.describe().status, 'absent'); assert.equal(h.describe().note, 'absent');
   assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');

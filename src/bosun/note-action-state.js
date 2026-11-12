@@ -6,6 +6,7 @@
     now = () => Date.now(), limit = 2000, contextTtlMs = 600000 }) {
     let revision = 0;
     let contexts = new Map();
+    let contextWindow = null, contextSynchronized = false;
     const actions = new Map();
     const byId = new Map();
     const pair = (id, key) => id + '\0' + key;
@@ -23,6 +24,7 @@
       if (!view?.isCurrent?.() || view.sourceComplete !== true || !Number.isFinite(view.observedAt) ||
         view.observedAt < 0 || !Number.isFinite(current) || current < view.observedAt || current - view.observedAt > contextTtlMs) return 0;
       const next = new Map(), ids = new Map(), rejected = new Set();
+      let truncated = false;
       for (const section of ['NeedAck', 'Acknowledged']) for (const group of Array.isArray(payload?.Groups?.[section]) ? payload.Groups[section] : []) {
         const children = normalizeChildren(group?.Children);
         for (const entity of children.length ? children : [group]) {
@@ -34,7 +36,7 @@
             ids.set(identity.id, identity.key);
             continue;
           }
-          if (next.size >= limit) continue;
+          if (next.size >= limit) { truncated = true; continue; }
           const history = readHistory(entity, { completeResponse: true });
           next.set(identity.key, Object.freeze({ id: identity.id, key: identity.key, note: record.historicalNote ?? record.note,
             history, observedAt: view.observedAt,
@@ -43,7 +45,14 @@
         }
       }
       for (const key of rejected) next.delete(key);
+      const window = Number.isFinite(view.requestStartedAt) && view.requestStartedAt >= 0 && view.requestStartedAt <= view.observedAt
+        ? { observedAt: view.observedAt, requestStartedAt: view.requestStartedAt, conflicted: false, truncated } : null;
+      if (contextSynchronized) {
+        if (!window) return 0;
+        reconcileContextBaselines(next, window); applyContextSnapshot(next, window); return contexts.size;
+      }
       contexts = next;
+      contextWindow = window;
       revision++;
       return contexts.size;
     }
@@ -160,7 +169,7 @@
       // Доступный странице кеш не подтверждает успешный native POST в текущем документе.
       return value?.status === 'pending' && !value.restored;
     }
-    function clear() { contexts = new Map(); actions.clear(); byId.clear(); revision++; }
+    function clear() { contexts = new Map(); contextWindow = null; contextSynchronized = false; actions.clear(); byId.clear(); revision++; }
 
     const validOrigin = () => typeof origin === 'string' && origin.length <= 500 && /^https:\/\/[^/?#@\s]+$/.test(origin);
     const keysOnly = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
@@ -187,6 +196,104 @@
     }
     const validBaseline = action => action.baselineAt !== null && action.baselineAt > (action.floor ?? -1) &&
       ((action.floor ?? -1) < 0 || action.baselineStart !== null && action.baselineStart > action.floor);
+    function reconcileContextBaselines(next, window) {
+      let changed = false;
+      for (const action of actions.values()) {
+        const sameWindow = action.baselineAt === window.observedAt && action.baselineStart === window.requestStartedAt;
+        const newer = window.requestStartedAt - (action.baselineStart ?? -1) || window.observedAt - (action.baselineAt ?? -1);
+        const incoming = next.get(action.key), identityConflict = window.conflicted ||
+          (!incoming ? !window.truncated : incoming.id !== action.id);
+        const contradiction = sameWindow && (identityConflict || incoming && action.type === 'note' && !sameHistory(action.history, incoming.history));
+        const refine = action.nativeProof && newer > 0 && window.observedAt <= action.startedAt &&
+          window.requestStartedAt > (action.floor ?? -1) && window.observedAt > (action.floor ?? -1) && (incoming || !window.truncated);
+        if (!contradiction && !refine) continue;
+        const before = { history: action.history, baselineStart: action.baselineStart, baselineAt: action.baselineAt,
+          historyTrusted: action.historyTrusted, status: action.status, note: action.note, hasUserComment: action.hasUserComment };
+        if (contradiction) action.history = null;
+        else {
+          action.history = identityConflict ? null : copyProof(incoming.history);
+          action.baselineStart = window.requestStartedAt; action.baselineAt = window.observedAt; action.historyTrusted = true;
+        }
+        if (action.type === 'note' && action.lastReadStart > action.completedAt) {
+          const found = action.lastReadStart <= (action.floor ?? -1) ? null : isNewNote(validBaseline(action) ? action.history : null, action.lastHistory);
+          action.status = found === null ? 'unverified' : found ? 'confirmed' : 'absent';
+          action.note = found === null ? 'unknown' : found ? 'present' : 'absent';
+          action.hasUserComment = found === true && action.hasUserComment;
+        } else if (action.type === 'note') action.note = !contradiction && !identityConflict && incoming.note === 'absent' ? 'absent' : 'unknown';
+        else if (identityConflict && action.status !== 'pending') action.status = 'unverified';
+        if (!sameHistory(before.history, action.history) || ['baselineStart', 'baselineAt', 'historyTrusted', 'status', 'note', 'hasUserComment']
+          .some(key => before[key] !== action[key])) changed = true;
+      }
+      if (changed) revision++;
+      return changed;
+    }
+    function applyContextSnapshot(next, window) {
+      const order = contextWindow ? window.requestStartedAt - contextWindow.requestStartedAt || window.observedAt - contextWindow.observedAt : 1;
+      if (order < 0 || order === 0 && contextWindow.conflicted) return false;
+      if (order === 0) {
+        const combined = new Map(contexts), ids = new Map([...contexts].map(([key, value]) => [value.id, key]));
+        let conflict = window.conflicted || !window.truncated && [...contexts.keys()].some(key => !next.has(key));
+        for (const [key, value] of next) {
+          const prior = contexts.get(key);
+          if (prior ? prior.id !== value.id || prior.note !== value.note || !sameHistory(prior.history, value.history)
+            : !contextWindow.truncated || ids.has(value.id)) conflict = true;
+          combined.set(key, value); ids.set(value.id, key);
+        }
+        if (conflict) {
+          // Противоречие одного API-окна не разрешается повтором одного из прежних пакетов.
+          contexts = new Map(); contextWindow = Object.freeze({ observedAt: window.observedAt,
+            requestStartedAt: window.requestStartedAt, conflicted: true, truncated: false });
+          reconcileContextBaselines(contexts, contextWindow); revision++; return true;
+        }
+        if (!contextWindow.truncated || combined.size > limit || combined.size === contexts.size && window.truncated) return false;
+        next = combined;
+      }
+      contexts = next; contextWindow = Object.freeze({ observedAt: window.observedAt,
+        requestStartedAt: window.requestStartedAt, conflicted: window.conflicted, truncated: window.truncated }); revision++; return true;
+    }
+    function exportContextLedger() {
+      let current;
+      try { current = now(); } catch (_) { return null; }
+      if (!validOrigin() || !contextWindow || !Number.isFinite(current) || current < contextWindow.observedAt ||
+        current - contextWindow.observedAt > contextTtlMs) return null;
+      const value = { version: 1, origin, observedAt: contextWindow.observedAt,
+        requestStartedAt: contextWindow.requestStartedAt, conflicted: contextWindow.conflicted, truncated: contextWindow.truncated, contexts: [] };
+      let size = JSON.stringify(value).length;
+      for (const context of [...contexts.values()].sort((a, b) => Number(a.id) - Number(b.id))) {
+        if (context.restored) { value.truncated = true; continue; }
+        const row = [context.id, context.key, context.note, copyProof(context.history ?? null)];
+        const length = JSON.stringify(row).length + 1;
+        if (size + length > MAX_CACHE_RAW) { value.truncated = true; continue; }
+        value.contexts.push(row); size += length;
+      }
+      return value;
+    }
+    function mergeContextLedger(raw) {
+      // Только authenticated extension transport; sessionStorage остаётся отдельной недоверенной схемой.
+      if (!validOrigin() || typeof raw !== 'string' || raw.length > MAX_CACHE_RAW) return false;
+      try {
+        const value = JSON.parse(raw), current = now();
+        const fresh = clock => Number.isFinite(clock) && clock >= value.observedAt && clock - value.observedAt <= contextTtlMs;
+        if (!keysOnly(value, ['version', 'origin', 'observedAt', 'requestStartedAt', 'conflicted', 'truncated', 'contexts']) ||
+          value.version !== 1 || value.origin !== origin || !Number.isFinite(value.observedAt) || value.observedAt < 0 ||
+          !Number.isFinite(value.requestStartedAt) || value.requestStartedAt < 0 || value.requestStartedAt > value.observedAt ||
+          !fresh(current) || typeof value.conflicted !== 'boolean' || typeof value.truncated !== 'boolean' || !Array.isArray(value.contexts) ||
+          value.contexts.length > limit || value.conflicted && (value.contexts.length !== 0 || value.truncated)) return false;
+        const next = new Map(), ids = new Set();
+        for (const row of value.contexts) {
+          if (!Array.isArray(row) || row.length !== 4) return false;
+          const [id, key, note, history] = row;
+          if (!validIdentity({ id, key }) || !['present', 'absent'].includes(note) || !validProof(history) || ids.has(id) || next.has(key)) return false;
+          ids.add(id); next.set(key, Object.freeze({ id, key, note, history: copyProof(history), observedAt: value.observedAt,
+            requestStartedAt: value.requestStartedAt }));
+        }
+        if (!fresh(now())) return false;
+        // Даже старый context packet может опровергнуть baseline уже подтверждённой native операции.
+        const invalidated = reconcileContextBaselines(next, value), changed = applyContextSnapshot(next, value);
+        contextSynchronized = true;
+        return changed || invalidated;
+      } catch (_) { return false; }
+    }
     function exportState(shared) {
       const current = now();
       if (!validOrigin() || !Number.isFinite(current) || current < 0) return null;
@@ -285,6 +392,7 @@
           const prior = byId.get(action.id);
           if (!prior || prior.startedAt < action.startedAt || prior.source === action.source && prior.sequence < action.sequence) byId.set(action.id, action);
         }
+        if (contextSynchronized && contextWindow) reconcileContextBaselines(contexts, contextWindow);
         revision++;
         return true;
       } catch (_) { return false; }
@@ -341,7 +449,7 @@
       } catch (_) { return false; }
     }
     return Object.freeze({ capture, accept, describe, status, hasPending, clear, exportCache: () => exportState(false), restoreCache,
-      exportLedger: () => exportState(true), mergeLedger, getCacheRevision: () => revision });
+      exportLedger: () => exportState(true), mergeLedger, exportContextLedger, mergeContextLedger, getCacheRevision: () => revision });
   }
 
   globalThis.BosunHelperNoteActionState = Object.freeze({ createNoteActionState, MAX_CACHE_RAW });
