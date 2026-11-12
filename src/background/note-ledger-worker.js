@@ -31,11 +31,11 @@ importScripts('../../config.js', '../bosun/note-action-state.js', '../bosun/aler
   }
   const store = api.createStore({ read: async key => (await call('get', [key]))[key],
     write: (key, value) => call('set', { [key]: value }), validate });
-  const actionStore = api.createActionStore({ read: async key => (await call('get', [key]))[key],
+  const actionStore = api.createCausalStore({ read: async key => (await call('get', [key]))[key],
     write: (key, value) => call('set', { [key]: value }),
     createState: options => BosunHelperNoteActionState.createNoteActionState(options) });
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (![api.PROTOCOL, api.ACTION_PROTOCOL].includes(message?.protocol)) return;
+    if (![api.PROTOCOL, api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message?.protocol)) return;
     // Вкладка могла закрыться до ответа; это не отменяет уже завершённую запись.
     const respond = value => { try { reply(value); } catch (_) {} };
     let origin;
@@ -47,11 +47,12 @@ importScripts('../../config.js', '../bosun/note-action-state.js', '../bosun/aler
         !['read', 'write'].includes(message.operation) ||
         (message.operation === 'write' && typeof message.raw !== 'string')) throw Error('sender');
       origin = url.origin;
-      if (message.protocol === api.ACTION_PROTOCOL && Object.keys(message).some(key =>
+      if ([api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message.protocol) && Object.keys(message).some(key =>
         !(message.operation === 'write' ? ['protocol', 'operation', 'raw'] : ['protocol', 'operation']).includes(key))) throw Error('sender');
     } catch (_) { respond({ ok: false, reason: 'sender' }); return; }
-    const selected = message.protocol === api.ACTION_PROTOCOL ? actionStore : store;
-    void selected.request(origin, message.operation === 'write' ? message.raw : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
+    const selected = [api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message.protocol) ? actionStore : store;
+    void selected.request(origin, message.operation === 'write' ? message.raw : undefined,
+      message.protocol === api.CONTEXT_PROTOCOL ? 'context' : 'actions').then(respond, () => respond({ ok: false, reason: 'storage' }));
     return true;
   });
 })();

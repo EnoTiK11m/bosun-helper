@@ -136,6 +136,15 @@ async function workerCases() {
   assert.equal((await invoke({ protocol: actionProtocol, operation: 'read', raw: action })).ok, false);
   assert.equal((await invoke({ protocol: actionProtocol, operation: 'read' }, { ...sender, frameId: 1 })).ok, false);
   assert.equal((await invoke({ protocol: actionProtocol, operation: 'write', raw: actionRaw(Date.now(), 2, 'https://other.example.test') })).ok, false);
+  const contextProtocol = api.CONTEXT_PROTOCOL;
+  const contextRaw = JSON.stringify({ version: 1, origin: 'https://bosun.example.test', observedAt: Date.now(),
+    requestStartedAt: Date.now() - 10, conflicted: false, truncated: false, contexts: [] });
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw })).ok, true);
+  assert.equal(JSON.parse((await invoke({ protocol: contextProtocol, operation: 'read' })).raw).version, 1);
+  assert.equal(JSON.parse((await invoke({ protocol: actionProtocol, operation: 'read' })).raw).actions.length, 1);
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'read', raw: contextRaw })).ok, false);
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'read' }, { ...sender, frameId: 1 })).ok, false);
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw.replace('bosun.example.test', 'other.example.test') })).ok, false);
   assert.equal((await invoke({ protocol, operation: 'read' })).raw, raw, 'Action storage changed the original marker ledger');
 }
 async function actionStoreCases() {
@@ -190,12 +199,12 @@ async function actionStoreCases() {
   await Promise.all(requests);
 }
 async function actionClientCases() {
-  let clock = 1000000, run = true;
+  let clock = 1000000, run = true, validations = 0;
   const calls = [], restored = [], errors = [], active = new Set();
   const runtime = { lastError: null, sendMessage(message, callback) { calls.push({ message, callback }); } };
   const event = { addListener: fn => active.add(fn), removeListener: fn => active.delete(fn) };
   const client = api.createActionClient({ getRuntime: () => runtime, getChanges: () => event,
-    getOrigin: () => 'https://bosun.example.test', createState, canRun: () => run, now: () => clock,
+    getOrigin: () => 'https://bosun.example.test', createState: options => { validations++; return createState(options); }, canRun: () => run, now: () => clock,
     restore: (raw, metadata) => restored.push({ raw, live: metadata.live }), reportDiagnostics: (...args) => errors.push(args) });
   const packet = raw => ({ version: 1, entries: [{ origin: 'https://bosun.example.test', raw }] });
   const emit = (raw, oldRaw, listener = [...active][0]) => listener({ [api.ACTION_KEY]: {
@@ -210,6 +219,9 @@ async function actionClientCases() {
   emit(actionRaw(clock), null, oldListener); assert.equal(restored.length, 1, 'A detached subscription delivered into a new generation');
   clock += 300; const liveRaw = actionRaw(clock);
   emit(liveRaw); assert.equal(restored.at(-1).live, true);
+  const validationsBeforeContext = validations;
+  emit(liveRaw, liveRaw);
+  assert.equal(validations, validationsBeforeContext, 'Context-only storage update rescanned an unchanged native ledger');
   const before = restored.length, renewed = JSON.parse(liveRaw); renewed.savedAt = ++clock;
   emit(JSON.stringify(renewed), liveRaw); assert.equal(restored.length, before, 'savedAt renewal created a fake native action');
   emit(actionRaw(clock - 500)); assert.equal(restored.at(-1).live, false, 'An old pending fence was promoted by a new storage key');
@@ -218,6 +230,10 @@ async function actionClientCases() {
   const beforeCorrupt = restored.length;
   [...active][0]({ [api.ACTION_KEY]: { newValue: packet(actionRaw(clock, 2)), oldValue: packet('malformed old value') } }, 'local');
   assert.equal(restored.length, beforeCorrupt + 1, 'Corrupt old storage blocked a fully validated new native fence');
+  [...active][0]({ [api.ACTION_KEY]: { newValue: { version: 2, entries: [{ origin: 'https://bosun.example.test', raw: actionRaw(++clock, 3) }] } } }, 'local');
+  assert.equal(restored.length, beforeCorrupt + 2, 'Causal wrapper did not deliver its native delta');
+  [...active][0]({ [api.ACTION_KEY]: { newValue: { version: 3, entries: [{ origin: 'https://bosun.example.test', raw: actionRaw(++clock, 4) }] } } }, 'local');
+  assert.equal(restored.length, beforeCorrupt + 2, 'Unknown wrapper was accepted');
   assert.ok(errors.length > 0); assert.equal(JSON.stringify(errors).includes('private'), false);
   const readsBefore = calls.filter(call => call.message.operation === 'read').length;
   client.publish(liveRaw); client.publish(actionRaw(clock, 2));
@@ -244,5 +260,89 @@ async function actionClientCases() {
   await broken.start(); broken.stop(); assert.equal(active.size, 0);
   assert.equal(JSON.stringify(errors).includes('private'), false);
 }
-storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
+async function causalStoreCases() {
+  let value, clock = 1000000, fail = false;
+  const origin = 'https://bosun.example.test';
+  const options = { createState, now: () => clock, read: async () => value, write: async (_key, next) => { if (fail) throw Error('synthetic private'); value = next; } };
+  const store = api.createCausalStore(options);
+  let readCount = 0, writeCount = 0, nativeValue;
+  const nativeOnly = api.createCausalStore({ ...options, read: async () => { readCount++; return nativeValue; },
+    write: async (_key, next) => { writeCount++; nativeValue = next; } });
+  assert.equal((await nativeOnly.request(origin, actionRaw(clock))).ok, true);
+  assert.equal(readCount, 1); assert.equal(writeCount, 1); assert.equal(nativeValue.version, 1);
+  await nativeOnly.request(origin); assert.equal(readCount, 2); assert.equal(writeCount, 1, 'Legacy delegation added storage I/O');
+  const frame = (start, end, active = 0) => JSON.stringify({ version: 1, origin, observedAt: end, requestStartedAt: start,
+    conflicted: false, truncated: false, contexts: [['1', 'synthetic.action{node=1}', active ? 'present' : 'absent',
+      { known: true, total: active, active, timesKnown: true, maxAll: active ? [0, 0, 1] : null, maxActive: active ? [0, 0, 1] : null }]] });
+  const before = frame(clock - 250, clock - 240, 1), after = frame(clock - 80, clock - 70, 1);
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    value = undefined;
+    const operations = [() => store.request(origin, actionRaw(clock, 1, origin, 'confirmed')),
+      () => store.request(origin, before, 'context'), () => store.request(origin, after, 'context')];
+    for (const i of order) assert.equal((await operations[i]()).ok, true);
+    const raw = (await api.createCausalStore(options).request(origin)).raw;
+    assert.equal(JSON.parse(raw).actions[0][8], 'absent', 'Worker lost a retained pre-POST proof on restart or arrival order');
+    assert.equal(value.version, 2);
+  }
+  value = undefined;
+  await store.request(origin, before, 'context');
+  for (let i = 0; i < 8; i++) await store.request(origin, frame(clock - 190 + i * 10, clock - 189 + i * 10, 1), 'context');
+  assert.ok(value.entries[0].lost); assert.equal(value.entries[0].history.length, 8);
+  await store.request(origin, actionRaw(clock, 1, origin, 'confirmed'));
+  assert.equal(JSON.parse((await store.request(origin)).raw).actions[0][8], 'unverified', 'Lost pre-history confirmed an unverified operation');
+  const beforeFailure = JSON.stringify(value); fail = true;
+  assert.equal((await store.request(origin, actionRaw(clock, 2, origin, 'confirmed'))).reason, 'storage');
+  assert.equal(JSON.stringify(value), beforeFailure, 'Failed atomic write mutated its loaded guard array'); fail = false;
+  await store.request(origin, frame(clock - 260, clock - 250), 'context');
+  assert.equal(JSON.parse((await api.createCausalStore(options).request(origin)).raw).actions[0][8], 'unverified', 'Older retained proof bypassed loss guard');
+  await store.request(origin, frame(clock - 240, clock - 230), 'context');
+  assert.equal(JSON.parse((await api.createCausalStore(options).request(origin)).raw).actions[0][8], 'confirmed', 'A stronger real pre-POST proof did not resolve the guard');
+  value = undefined;
+  await store.request(origin, actionRaw(clock, 1, origin, 'confirmed'));
+  for (let i = 0; i < 12; i++) await store.request(origin, frame(clock - 90 + i, clock - 89 + i, 1), 'context');
+  assert.equal(JSON.parse((await api.createCausalStore(options).request(origin)).raw).actions[0][8], 'confirmed', 'Eviction cancelled an already verified Note');
+  assert.equal((await api.createActionStore(options).request(origin)).reason, 'storage', 'An old worker must not erase causal fields');
+  let preserved = JSON.stringify(value);
+  assert.equal((await store.request(origin, 'x'.repeat(api.MAX_RAW + 1), 'context')).reason, 'schema');
+  assert.equal((await store.request(origin, frame(clock + 1, clock + 2), 'context')).reason, 'schema');
+  assert.equal(JSON.stringify(value), preserved);
+  const saved = value; value = { version: 3, entries: [] };
+  assert.equal((await store.request(origin)).reason, 'storage'); assert.equal(value.version, 3);
+  value = JSON.parse(JSON.stringify(saved)); value.entries[0].history[0] = JSON.stringify({ version: 2 }); preserved = JSON.stringify(value);
+  assert.equal((await store.request(origin)).reason, 'storage'); assert.equal(JSON.stringify(value), preserved); value = saved;
+  clock += 600001;
+  assert.equal((await store.request(origin)).raw, null); assert.ok(value.entries[0].lost, 'Lost-window metadata vanished before possible delayed fences expired');
+  clock += 1200001;
+  assert.equal((await store.request(origin, undefined, 'context')).raw, null); assert.equal(value.entries.length, 0);
+  for (let i = 0; i < 4; i++) {
+    const site = 'https://causal' + i + '.example.test', packet = JSON.parse(frame(clock - 10, clock - 5)); packet.origin = site;
+    assert.equal((await store.request(site, JSON.stringify(packet), 'context')).ok, true);
+  }
+  const fifth = JSON.parse(frame(clock - 10, clock - 5)); fifth.origin = 'https://fifth.example.test'; preserved = JSON.stringify(value);
+  assert.equal((await store.request(fifth.origin, JSON.stringify(fifth), 'context')).reason, 'capacity');
+  assert.equal(JSON.stringify(value), preserved, 'Origin capacity erased uncertainty metadata');
+  value = undefined;
+  for (let i = 0; i < 10; i++) {
+    const large = JSON.parse(frame(clock - 90 + i, clock - 89 + i));
+    large.contexts = Array.from({ length: 300 }, (_, j) => [String(j + 1), 'synthetic.' + 'x'.repeat(1200) + j, 'absent', large.contexts[0][3]]);
+    assert.ok(JSON.stringify(large).length <= api.MAX_RAW);
+    assert.equal((await store.request(origin, JSON.stringify(large), 'context')).ok, true);
+    assert.ok(JSON.stringify(value).length <= api.ACTION_STORAGE_LIMIT);
+  }
+  assert.ok(value.entries[0].lost); assert.ok(value.entries[0].history.length < 8);
+  let release;
+  const blocked = api.createCausalStore({ ...options, read: () => new Promise(resolve => { release = resolve; }) });
+  const queued = Array.from({ length: 16 }, (_, i) => blocked.request(origin, undefined, i % 2 ? 'context' : 'actions'));
+  await settle(); assert.equal((await blocked.request(origin)).reason, 'busy');
+  for (let i = 0; i < 16; i++) { release(undefined); await settle(); }
+  await Promise.all(queued);
+  let edgeValue = { version: 2, entries: [{ origin, raw: null, history: [frame(90, 100, 1)] }] }, ticks = 0;
+  const edgeRaw = JSON.parse(actionRaw(600100, 1, origin, 'confirmed')), edge = edgeRaw.actions[0];
+  edge[2] = 85; edge[6] = 500000; edge[7] = 500100; edge[12] = 500110; edge[13] = 500120; edge[15] = 80; edge[16] = 85;
+  const edgeStore = api.createCausalStore({ createState, now: () => 600100 + ticks++, read: async () => edgeValue,
+    write: async (_key, next) => { edgeValue = next; } });
+  assert.equal((await edgeStore.request(origin, JSON.stringify(edgeRaw))).ok, true);
+  assert.equal(JSON.parse(edgeValue.entries[0].raw).actions[0][8], 'absent', 'TTL crossing during decode silently discarded a required pre-action proof');
+}
+storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(causalStoreCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
   .catch(error => { console.error(error); process.exitCode = 1; });

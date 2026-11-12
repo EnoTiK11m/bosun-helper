@@ -7,6 +7,8 @@
   const PROTOCOL = 'bosun-note-ledger-v1';
   const ACTION_KEY = 'bosunNoteActionsV1';
   const ACTION_PROTOCOL = 'bosun-note-actions-v1';
+  const CONTEXT_PROTOCOL = 'bosun-note-context-v1';
+  const MAX_CONTEXT_WINDOWS = 8;
   const ACTION_STORAGE_LIMIT = MAX_RAW * 2 + 4096;
 
   function createStore({ read, write, validate, now = () => Date.now() }) {
@@ -190,6 +192,194 @@
     return Object.freeze({ request });
   }
 
+  function createCausalStore(options) {
+    const { read, write, createState, now = () => Date.now() } = options;
+    let queue = Promise.resolve(), pending = 0, snapshot;
+    const legacy = createActionStore({ ...options, read: async () => snapshot,
+      write: async (key, value) => { await write(key, value); snapshot = value; } });
+    const originValid = origin => typeof origin === 'string' && origin.length <= 500 && /^https:\/\/[^/?#@\s]+$/.test(origin);
+    const order = (a, b) => a.requestStartedAt - b.requestStartedAt || a.observedAt - b.observedAt;
+    const parse = raw => { if (typeof raw !== 'string' || raw.length > MAX_RAW) throw Error('schema'); return JSON.parse(raw); };
+    function contextPacket(origin, raw, clock = now()) {
+      const value = parse(raw);
+      if (value?.version !== 1) throw Error('unsupported-context-version');
+      const validator = createState({ origin, now: () => clock });
+      if (!validator.mergeContextLedger(raw)) throw Error('context-schema');
+      return validator.exportContextLedger();
+    }
+    function lose(entry, frame) {
+      const a = entry.lost, newer = !a || frame.requestStartedAt > a[1] || frame.requestStartedAt === a[1] && frame.observedAt > a[2];
+      entry.lost = [Math.min(a?.[0] ?? Infinity, frame.observedAt), newer ? frame.requestStartedAt : a[1],
+        newer ? frame.observedAt : a[2], Math.max(a?.[3] ?? -Infinity, frame.observedAt)];
+    }
+    function replay(entry) { for (const raw of entry.history) entry.state.mergeContextLedger(raw); }
+    function normalizeRaw(entry) {
+      const cache = entry.state.exportLedger();
+      if (!cache) { entry.raw = null; return; }
+      if (!entry.raw || JSON.stringify(parse(entry.raw).actions) !== JSON.stringify(cache.actions)) entry.raw = JSON.stringify(cache);
+    }
+    function encode(entries) {
+      return { version: 2, entries: entries.map(entry => ({ origin: entry.origin, raw: entry.raw,
+        ...(entry.history.length ? { history: entry.history } : {}), ...(entry.lost ? { lost: entry.lost } : {}),
+        ...(entry.guarded.length ? { guarded: entry.guarded } : {}) })) };
+    }
+    function load(value, clock) {
+      if (value && ![1, 2].includes(value.version)) throw Error('unsupported-causal-version');
+      if (value && (JSON.stringify(value).length > ACTION_STORAGE_LIMIT || !Array.isArray(value.entries) ||
+        value.entries.length > MAX_ORIGINS || Object.keys(value).some(key => !['version', 'entries'].includes(key)))) throw Error('store-schema');
+      const entries = [];
+      if (!Number.isFinite(clock) || clock < 0) throw Error('clock');
+      for (const item of value?.entries || []) {
+        if (!originValid(item?.origin) || entries.some(entry => entry.origin === item.origin) ||
+          Object.keys(item).some(key => !['origin', 'raw', 'history', 'lost', 'guarded'].includes(key)) ||
+          item.history !== undefined && (!Array.isArray(item.history) || item.history.length > MAX_CONTEXT_WINDOWS)) throw Error('entry-schema');
+        const entry = { origin: item.origin, raw: item.raw ?? null, history: [], lost: item.lost || null, guarded: (item.guarded || []).map(row => Array.isArray(row) ? row.slice() : row),
+          aware: Boolean(item.history || item.lost || item.guarded),
+          state: createState({ origin: item.origin, now: () => clock }) };
+        if (!Array.isArray(entry.guarded) || entry.guarded.length > 2000 || entry.guarded.some(row =>
+          !Array.isArray(row) || row.length !== 5 || typeof row[0] !== 'string' || !/^[1-9]\d{0,15}$/.test(row[0]) ||
+          typeof row[1] !== 'string' || !/^[A-Za-z0-9:_-]{1,80}$/.test(row[1]) || !Number.isSafeInteger(row[2]) || row[2] < 1 ||
+          !Number.isFinite(row[3]) || row[3] < 0 || !Number.isFinite(row[4]) || row[4] < row[3] || row[4] > clock)) throw Error('guard-schema');
+        if (entry.lost && (!Array.isArray(entry.lost) || entry.lost.length !== 4 ||
+          entry.lost.some(time => !Number.isFinite(time) || time < 0) || entry.lost[0] > entry.lost[2] ||
+          entry.lost[1] > entry.lost[2] || entry.lost[2] > entry.lost[3] || clock < entry.lost[3])) throw Error('loss-schema');
+        if (entry.lost && clock - entry.lost[3] > TTL * 3) entry.lost = null;
+        if (entry.raw !== null) {
+          const action = parse(entry.raw);
+          if (action?.version !== 2) throw Error('unsupported-action-version');
+          const original = createState({ origin: entry.origin, now: () => action.savedAt });
+          if (!original.mergeLedger(entry.raw, { live: true }) || clock < action.savedAt) throw Error('action-schema');
+          entry.state.mergeLedger(entry.raw, { live: true });
+        }
+        for (const raw of item.history || []) {
+          const frame = parse(raw), valid = contextPacket(entry.origin, raw, frame.observedAt);
+          if (clock < valid.observedAt) throw Error('clock');
+          if (clock - valid.observedAt > TTL) { if (clock - valid.observedAt <= TTL * 3) lose(entry, valid); }
+          else entry.history.push(JSON.stringify(valid));
+        }
+        entry.history.sort((a, b) => order(parse(a), parse(b)));
+        replay(entry); enforceGuards(entry); normalizeRaw(entry);
+        if (entry.raw || entry.history.length || entry.lost) entries.push(entry);
+      }
+      return entries;
+    }
+    function trim(entries, protectedOrigin) {
+      for (const entry of entries) while (entry.history.length > MAX_CONTEXT_WINDOWS) lose(entry, parse(entry.history.shift()));
+      while (entries.length > MAX_ORIGINS) {
+        const index = entries.findIndex(entry => entry.origin !== protectedOrigin && !entry.history.length && !entry.lost);
+        if (index < 0) return false;
+        entries.splice(index, 1);
+      }
+      while (JSON.stringify(encode(entries)).length > ACTION_STORAGE_LIMIT) {
+        const oldest = entries.filter(entry => entry.history.length).sort((a, b) => order(parse(a.history[0]), parse(b.history[0])))[0];
+        if (oldest) { lose(oldest, parse(oldest.history.shift())); continue; }
+        const candidate = entries.find(entry => entry.origin !== protectedOrigin && entry.raw);
+        if (!candidate) return false;
+        for (const guard of candidate.guarded) {
+          const row = parse(candidate.raw).actions.find(row => row[0] === guard[0] && row[4] === guard[1] && row[5] === guard[2]);
+          if (!row) continue;
+          lose(candidate, { requestStartedAt: guard[3], observedAt: guard[4] });
+          candidate.lost[3] = Math.max(candidate.lost[3], row[7]);
+        }
+        candidate.guarded = [];
+        candidate.raw = null;
+        if (!candidate.lost) entries.splice(entries.indexOf(candidate), 1);
+      }
+      return true;
+    }
+    function maskLost(entry, before) {
+      if (!entry.aware) return;
+      const cache = entry.state.exportLedger();
+      for (const row of cache?.actions || []) {
+        const prior = before.get(row[0] + '\0' + row[1]);
+        if (prior && prior[4] === row[4] && prior[5] === row[5]) continue;
+        const start = row[15] ?? -1, end = row[16] ?? -1;
+        const lost = entry.lost && entry.lost[0] <= row[6] && (start < entry.lost[1] || start === entry.lost[1] && end <= entry.lost[2]);
+        if (!lost && proofFresh(row)) continue;
+        if (!entry.guarded.some(guard => guard[0] === row[0] && guard[1] === row[4] && guard[2] === row[5])) {
+          entry.guarded.push([row[0], row[4], row[5], lost ? entry.lost[1] : Math.max(0, start), lost ? entry.lost[2] : Math.max(0, end)]);
+        }
+      }
+      enforceGuards(entry);
+    }
+    function proofFresh(row) {
+      return row[15] !== null && row[16] !== null && row[16] - row[15] <= TTL && row[7] - row[16] <= TTL;
+    }
+    function enforceGuards(entry) {
+      const cache = entry.state.exportLedger(); let masked = false;
+      entry.guarded = entry.guarded.filter(guard => {
+        let needed = false;
+        for (const row of cache?.actions || []) {
+          if (guard[0] !== row[0] || guard[1] !== row[4] || guard[2] !== row[5]) continue;
+          const start = row[15] ?? -1, end = row[16] ?? -1;
+          if (proofFresh(row) && (start > guard[3] || start === guard[3] && end > guard[4])) continue;
+          // Guard остаётся привязанным к операции, а не растёт при каждом последующем eviction.
+          needed = true; row[11] = null; row[10] = false;
+          if (row[8] !== 'pending') row[8] = row[3] === 'note' && row[14]?.known && row[14].active === 0 && row[12] > row[17] ? 'absent' : 'unverified';
+          row[9] = row[8] === 'absent' ? 'absent' : 'unknown'; masked = true;
+        }
+        return needed;
+      });
+      if (masked) entry.state.mergeLedger(JSON.stringify(cache), { live: true });
+    }
+    function request(origin, raw, kind = 'actions') {
+      if (!originValid(origin)) return Promise.resolve({ ok: false, reason: 'origin' });
+      if (!['actions', 'context'].includes(kind) || raw !== undefined && (typeof raw !== 'string' || raw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
+      if (pending >= 16) return Promise.resolve({ ok: false, reason: 'busy' });
+      pending++;
+      const task = queue.then(async () => {
+        snapshot = await read(ACTION_KEY);
+        if (kind === 'actions' && (!snapshot || snapshot.version === 1 && Array.isArray(snapshot.entries) &&
+          Object.keys(snapshot).every(key => ['version', 'entries'].includes(key)) &&
+          snapshot.entries.every(entry => entry && Object.keys(entry).every(key => ['origin', 'raw'].includes(key))))) {
+          return legacy.request(origin, raw);
+        }
+        // Один срез времени на транзакцию: proof не исчезает на границе TTL между validate и replay.
+        const clock = now(), entries = load(snapshot, clock); let entry = entries.find(item => item.origin === origin);
+        if (raw !== undefined) {
+          if (!entry) { entry = { origin, raw: null, history: [], lost: null, guarded: [], aware: kind === 'context', state: createState({ origin, now: () => clock }) }; entries.push(entry); }
+          if (kind === 'context') {
+            entry.aware = true;
+            let frame;
+            try { frame = contextPacket(origin, raw, clock); } catch (_) { return { ok: false, reason: 'schema' }; }
+            entry.state.mergeContextLedger(raw);
+            const index = entry.history.findIndex(item => order(parse(item), frame) === 0);
+            const merged = createState({ origin, now: () => clock });
+            if (index >= 0) merged.mergeContextLedger(entry.history[index]);
+            merged.mergeContextLedger(raw); const normalized = merged.exportContextLedger();
+            entry.state.mergeContextLedger(JSON.stringify(normalized));
+            if (index >= 0) entry.history.splice(index, 1);
+            entry.history.push(JSON.stringify(normalized)); entry.history.sort((a, b) => order(parse(a), parse(b)));
+          } else {
+            const candidate = createState({ origin, now: () => clock });
+            if (!candidate.mergeLedger(raw, { live: true })) return { ok: false, reason: 'schema' };
+            const before = new Map((entry.state.exportLedger()?.actions || []).map(row => [row[0] + '\0' + row[1], row]));
+            const identities = new Set(before.keys());
+            for (const row of candidate.exportLedger().actions) {
+              const prior = before.get(row[0] + '\0' + row[1]); identities.add(row[0] + '\0' + row[1]);
+              if (prior && prior[4] === row[4] && prior[5] === row[5] && [2, 3, 6, 7].some(index => prior[index] !== row[index])) return { ok: false, reason: 'schema' };
+            }
+            if (identities.size > 2000) return { ok: false, reason: 'capacity' };
+            entry.state.mergeLedger(raw, { live: true }); replay(entry); maskLost(entry, before);
+            if (entry.state.exportLedger()?.actions.length !== identities.size) return { ok: false, reason: 'capacity' };
+          }
+        }
+        for (const item of entries) { enforceGuards(item); normalizeRaw(item); }
+        if (!trim(entries, origin)) return { ok: false, reason: 'capacity' };
+        const next = encode(entries), changed = JSON.stringify(next) !== JSON.stringify(snapshot);
+        // Пустое context-чтение не мигрирует legacy storage без необходимости.
+        if (snapshot?.version !== 2 && raw === undefined &&
+          !snapshot?.entries?.some(item => ['history', 'lost', 'guarded'].some(key => Object.hasOwn(item, key)))) next.version = snapshot?.version || 1;
+        if (JSON.stringify(next) !== JSON.stringify(snapshot || { version: 1, entries: [] })) await write(ACTION_KEY, next);
+        if (raw === undefined) return kind === 'context' ? { ok: true, raw: entry?.history.at(-1) || null, actions: entry?.raw || null }
+          : { ok: true, raw: entry?.raw || null };
+        return { ok: true, changed };
+      }).catch(() => ({ ok: false, reason: 'storage' }));
+      queue = task.then(() => { snapshot = undefined; pending--; });
+      return task;
+    }
+    return Object.freeze({ request });
+  }
   function createActionClient({ getRuntime, getChanges, getOrigin, createState, canRun, restore, now = () => Date.now(), reportDiagnostics = () => {} }) {
     let started = false, generation = 0, startedAt = 0, queued = null, writing = false, writes = 0;
     let reading = false, readAgain = false, event = null, listener = null;
@@ -215,10 +405,11 @@
     function changed(changes, area, expected) {
       if (area !== 'local' || !started || expected !== generation || !allowed() || !changes?.[ACTION_KEY]) return;
       try {
-        const origin = getOrigin(), pick = value => value?.version === 1 && Array.isArray(value.entries) && value.entries.length <= MAX_ORIGINS
+        const origin = getOrigin(), pick = value => [1, 2].includes(value?.version) && Array.isArray(value.entries) && value.entries.length <= MAX_ORIGINS
           ? value.entries.find(entry => entry?.origin === origin)?.raw : null;
         const raw = pick(changes[ACTION_KEY].newValue), beforeRaw = pick(changes[ACTION_KEY].oldValue);
         if (typeof raw !== 'string' || raw.length > MAX_RAW || beforeRaw?.length > MAX_RAW) return;
+        if (raw === beforeRaw) return;
         const value = JSON.parse(raw);
         let before = [];
         try {
@@ -283,6 +474,6 @@
     }
     return Object.freeze({ start, stop, publish });
   }
-  globalThis.BosunHelperNoteLedger = Object.freeze({ createStore, createClient, createActionStore, createActionClient,
-    KEY, PROTOCOL, MAX_RAW, ACTION_KEY, ACTION_PROTOCOL, ACTION_STORAGE_LIMIT });
+  globalThis.BosunHelperNoteLedger = Object.freeze({ createStore, createClient, createActionStore, createCausalStore, createActionClient,
+    KEY, PROTOCOL, MAX_RAW, ACTION_KEY, ACTION_PROTOCOL, ACTION_STORAGE_LIMIT, CONTEXT_PROTOCOL, MAX_CONTEXT_WINDOWS });
 })();

@@ -99,7 +99,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
   assert.equal(result.localRebuild, 'absent'); assert.equal(result.structuralPartial, 'unknown');
   assert.equal(result.localReadStart, true);
   assert.equal(result.empty.notice, ''); assert.equal(result.empty.dataStatus, '');
-  const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js', 'src/bosun/note-action-state.js'].map(readTestScript);
+  const gcSources = ['src/bosun/alerts-data.js', 'src/bosun/needack-severity.js', 'src/bosun/alert-note-state.js', 'src/bosun/note-action-state.js', 'src/shared/note-ledger.js'].map(readTestScript);
   const setupGc = function () {
       const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
       const severity = BosunSilenceHiderNeedAckSeverity.createNeedAckSeverity({ normalizeNeedAckChildren: value => value || [] });
@@ -202,6 +202,20 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     assert.deepEqual(await parsedAlive(), [false, false, false, false], 'Context watermark retained the decoded packet rows');
     assert.equal(await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.imported.hasPending("1")'), false);
     assert.equal(await evaluate(client, '(()=>{const owner=__noteGcFrame.contentWindow.__actionGc.imported;owner.clear();return owner.exportContextLedger()===null})()'), true);
+    await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((async function () {
+      const refs = []; let value = { version: 2, entries: [] };
+      const store = BosunHelperNoteLedger.createCausalStore({
+        read: async () => { const snapshot = structuredClone(value); refs.push(new WeakRef(snapshot)); return snapshot; },
+        write: async (_key, next) => { value = next; }, createState: options => BosunHelperNoteActionState.createNoteActionState(options)
+      });
+      globalThis.__causalGc = { store, refs, pin: structuredClone(value) };
+      refs.push(new WeakRef(globalThis.__causalGc.pin));
+      if (!(await store.request('https://bosun.example.test', undefined, 'context')).ok) throw Error('Causal GC read failed');
+    }).toString())} + ')()')`);
+    const storageAlive = () => evaluate(client, '__noteGcFrame.contentWindow.__causalGc.refs.map(ref => Boolean(ref.deref()))');
+    await collect(); assert.deepEqual(await storageAlive(), [true, false], 'Idle causal queue retained its storage read snapshot');
+    await evaluate(client, '__noteGcFrame.contentWindow.__causalGc.pin = null; void 0'); await collect();
+    assert.deepEqual(await storageAlive(), [false, false], 'Causal storage GC positive control did not release');
   } finally { await evaluate(client, '__noteGcFrame.remove(); delete globalThis.__noteGcFrame'); }
   console.log('Shared Note state Chromium passed (48 rows/unknown, same view, one scan, follower read-only, mutation/reorder and cleanup).');
 };

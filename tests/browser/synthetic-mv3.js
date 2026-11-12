@@ -97,6 +97,10 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
               return;
             }
             if (fixtureOptions.delayMs && page.alertsRequests === 1) await delay(fixtureOptions.delayMs);
+            if (fixtureOptions.holdUpdates && page.alertsRequests > 1) {
+              await waitFor(async () => !fixtureOptions.holdUpdates || page.closed, 'released synthetic API update');
+              if (page.closed) return;
+            }
             page.alertsReceivedAt = Date.now();
           }
           const body = api ? JSON.stringify(alerts && fixtureOptions.payload || { Groups: { NeedAck: [], Acknowledged: [] } })
@@ -412,6 +416,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       'native action baseline before SPA route');
     await value(actor.client, `history.pushState({},'', '/action?type=Note');document.body.appendChild(document.createElement('div'));true`);
     await waitFor(() => value(actor.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")?.contexts?.length>0'), 'production context capture on action route');
+    // Pending проверяется до разрешённого немедленного отрицательного ответа следующего API-read.
+    actionOptions.holdUpdates = true;
     await value(actor.client, `(() => {const button=document.createElement('button');button.id='native-send';button.textContent='Send synthetic Note';
       button.style.cssText='position:fixed;left:10px;top:10px;width:160px;height:40px;z-index:2147483647';
       button.onclick=()=>{const request=new XMLHttpRequest();request.open('POST','/api/action',true);request.setRequestHeader('Content-Type','application/json');
@@ -420,6 +426,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await actor.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
     await waitFor(() => value(peer.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon[data-note-reaction=pending]"))'),
       'a production native POST must reach the other tab through the worker');
+    actionOptions.holdUpdates = false;
     assert.equal(actor.nativePosts, 1, 'Native action was resent');
     const actionStatus = async () => value(ledgerStorage.client,
       'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1?.entries?.[0]?.raw&&JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0][8])');
@@ -477,6 +484,34 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(async () => await actionStatus() === 'unverified' && await value(cold.client,
       'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon"))'), 'old Note must not confirm overlapping native writes', 20000);
     assert.deepEqual(cold.errors, []); await closePage(cold);
+    await value(ledgerStorage.client, 'chrome.storage.local.remove("bosunNoteActionsV1").then(()=>true)');
+    const causalProbe = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&causal-probe=1`);
+    const causalContext = await isolated(causalProbe, ledgerId), stamp = Date.now() - 1000;
+    const causalOrigin = `https://${CONFIG.bosunHosts[0]}`, emptyProof = { known: true, total: 0, active: 0, timesKnown: true, maxAll: null, maxActive: null };
+    const positiveProof = { known: true, total: 1, active: 1, timesKnown: true, maxAll: [0, 0, 1], maxActive: [0, 0, 1] };
+    const contextPacket = (start, end) => JSON.stringify({ version: 1, origin: causalOrigin, requestStartedAt: start,
+      observedAt: end, conflicted: false, truncated: false, contexts: [['909', 'synthetic.causal{}', 'present', positiveProof]] });
+    const causalNative = JSON.stringify({ version: 2, origin: causalOrigin, savedAt: stamp, contexts: [], actions: [
+      ['909', 'synthetic.causal{}', stamp - 300, 'note', 'synthetic-causal', 1, stamp - 200, stamp - 100,
+        'confirmed', 'present', true, emptyProof, stamp - 90, stamp - 80, positiveProof, stamp - 350, stamp - 300, -1] ] });
+    const causalSend = message => value(causalProbe.client, `chrome.runtime.sendMessage(${JSON.stringify(message)})`, causalContext);
+    for (const raw of [contextPacket(stamp - 250, stamp - 240), contextPacket(stamp - 80, stamp - 70)]) {
+      assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'write', raw })).ok, true);
+    }
+    assert.equal((await causalSend({ protocol: 'bosun-note-actions-v1', operation: 'write', raw: causalNative })).ok, true);
+    const causalRead = await causalSend({ protocol: 'bosun-note-actions-v1', operation: 'read' });
+    assert.equal(JSON.parse(causalRead.raw).actions[0][8], 'absent', 'Real worker discarded the pre-action context in favour of a later snapshot');
+    assert.equal(await value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1.version)'), 2);
+    const causalWorker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'causal worker before restart');
+    await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: causalWorker.versionId });
+    await waitFor(async () => versions.get(causalWorker.versionId)?.runningStatus === 'stopped', 'stopped causal worker');
+    const paired = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read' });
+    assert.equal(JSON.parse(paired.raw).requestStartedAt, stamp - 80);
+    assert.equal(JSON.parse(paired.actions).actions[0][8], 'absent', 'Restart lost atomic context/action state');
+    assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read', raw: paired.raw })).ok, false);
+    assert.equal((await value(ledgerStorage.client, 'chrome.runtime.sendMessage({protocol:"bosun-note-context-v1",operation:"read"})')).ok, false);
+    assert.equal(causalProbe.alertsRequests, 0, 'Context/action storage added API polling to the action page');
+    assert.deepEqual(causalProbe.errors, []); await closePage(causalProbe);
     assert.deepEqual(workerErrors, []);
     await closePage(ledgerStorage);
     await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);
