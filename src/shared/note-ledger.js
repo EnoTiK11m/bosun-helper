@@ -207,6 +207,25 @@
       if (!validator.mergeContextLedger(raw)) throw Error('context-schema');
       return validator.exportContextLedger();
     }
+    function receiptPacket(raw, clock, admittedAt) {
+      const value = parse(raw), fields = ['version', 'source', 'sequence', 'type', 'keys', 'startedAt', 'completedAt'];
+      if (!value || Object.keys(value).length !== fields.length || Object.keys(value).some(key => !fields.includes(key)) ||
+        value.version !== 1 || typeof value.source !== 'string' || !/^[a-f0-9]{32}$/.test(value.source) ||
+        !Number.isSafeInteger(value.sequence) || value.sequence < 1 || !['note', 'ack'].includes(value.type) ||
+        !Array.isArray(value.keys) || !value.keys.length || value.keys.length > 2000 ||
+        value.keys.some(key => typeof key !== 'string' || !key || key.length > 2048) || new Set(value.keys).size !== value.keys.length ||
+        !Number.isFinite(value.startedAt) || !Number.isFinite(value.completedAt) || value.startedAt < 0 || value.completedAt < value.startedAt ||
+        !Number.isFinite(admittedAt) || admittedAt < value.completedAt || admittedAt > clock) throw Error('receipt-schema');
+      if (admittedAt - value.completedAt > 30000) throw Error('receipt-expired');
+      return { version: 1, source: value.source, sequence: value.sequence, type: value.type, keys: value.keys,
+        startedAt: value.startedAt, completedAt: value.completedAt };
+    }
+    function contextBefore(entry, beforeAt) {
+      for (let i = (entry?.history.length || 0) - 1; i >= 0; i--) {
+        if (beforeAt === undefined || parse(entry.history[i]).observedAt <= beforeAt) return entry.history[i];
+      }
+      return null;
+    }
     function lose(entry, frame) {
       const a = entry.lost, newer = !a || frame.requestStartedAt > a[1] || frame.requestStartedAt === a[1] && frame.observedAt > a[2];
       entry.lost = [Math.min(a?.[0] ?? Infinity, frame.observedAt), newer ? frame.requestStartedAt : a[1],
@@ -219,23 +238,35 @@
       if (!entry.raw || JSON.stringify(parse(entry.raw).actions) !== JSON.stringify(cache.actions)) entry.raw = JSON.stringify(cache);
     }
     function encode(entries) {
-      return { version: 2, entries: entries.map(entry => ({ origin: entry.origin, raw: entry.raw,
+      return { version: snapshot?.version === 3 || entries.some(entry => entry.receipts.length) ? 3 : 2, entries: entries.map(entry => ({ origin: entry.origin, raw: entry.raw,
         ...(entry.history.length ? { history: entry.history } : {}), ...(entry.lost ? { lost: entry.lost } : {}),
-        ...(entry.guarded.length ? { guarded: entry.guarded } : {}) })) };
+        ...(entry.guarded.length ? { guarded: entry.guarded } : {}),
+        ...(entry.receipts.length ? { receipts: entry.receipts.map(({ raw, admittedAt, remaining }) => ({ raw, admittedAt, remaining })) } : {}) })) };
     }
     function load(value, clock) {
-      if (value && ![1, 2].includes(value.version)) throw Error('unsupported-causal-version');
+      if (value && ![1, 2, 3].includes(value.version)) throw Error('unsupported-causal-version');
       if (value && (JSON.stringify(value).length > ACTION_STORAGE_LIMIT || !Array.isArray(value.entries) ||
         value.entries.length > MAX_ORIGINS || Object.keys(value).some(key => !['version', 'entries'].includes(key)))) throw Error('store-schema');
       const entries = [];
       if (!Number.isFinite(clock) || clock < 0) throw Error('clock');
       for (const item of value?.entries || []) {
         if (!originValid(item?.origin) || entries.some(entry => entry.origin === item.origin) ||
-          Object.keys(item).some(key => !['origin', 'raw', 'history', 'lost', 'guarded'].includes(key)) ||
+          Object.keys(item).some(key => !['origin', 'raw', 'history', 'lost', 'guarded', 'receipts'].includes(key)) ||
+          item.receipts !== undefined && (value.version !== 3 || !Array.isArray(item.receipts) || item.receipts.length > 16) ||
           item.history !== undefined && (!Array.isArray(item.history) || item.history.length > MAX_CONTEXT_WINDOWS)) throw Error('entry-schema');
         const entry = { origin: item.origin, raw: item.raw ?? null, history: [], lost: item.lost || null, guarded: (item.guarded || []).map(row => Array.isArray(row) ? row.slice() : row),
-          aware: Boolean(item.history || item.lost || item.guarded),
+          receipts: [], aware: Boolean(item.history || item.lost || item.guarded || item.receipts),
           state: createState({ origin: item.origin, now: () => clock }) };
+        const operations = new Set();
+        for (const saved of item.receipts || []) {
+          if (!saved || Object.keys(saved).length !== 3 || Object.keys(saved).some(key => !['raw', 'admittedAt', 'remaining'].includes(key))) throw Error('receipt-store-schema');
+          const packet = receiptPacket(saved.raw, clock, saved.admittedAt), name = packet.source + ':' + packet.sequence;
+          if (operations.has(name) || !Array.isArray(saved.remaining) || !saved.remaining.length || saved.remaining.length > packet.keys.length ||
+            saved.remaining.some((index, i) => !Number.isSafeInteger(index) || index < 0 || index >= packet.keys.length || i > 0 && index <= saved.remaining[i - 1])) throw Error('receipt-store-schema');
+          operations.add(name);
+          if (clock - packet.completedAt <= TTL) entry.receipts.push({ raw: JSON.stringify(packet), admittedAt: saved.admittedAt,
+            remaining: saved.remaining.slice(), packet });
+        }
         if (!Array.isArray(entry.guarded) || entry.guarded.length > 2000 || entry.guarded.some(row =>
           !Array.isArray(row) || row.length !== 5 || typeof row[0] !== 'string' || !/^[1-9]\d{0,15}$/.test(row[0]) ||
           typeof row[1] !== 'string' || !/^[A-Za-z0-9:_-]{1,80}$/.test(row[1]) || !Number.isSafeInteger(row[2]) || row[2] < 1 ||
@@ -259,14 +290,15 @@
         }
         entry.history.sort((a, b) => order(parse(a), parse(b)));
         replay(entry); enforceGuards(entry); normalizeRaw(entry);
-        if (entry.raw || entry.history.length || entry.lost) entries.push(entry);
+        if (entry.raw || entry.history.length || entry.lost || entry.receipts.length) entries.push(entry);
       }
+      if (entries.reduce((count, entry) => count + entry.receipts.length, 0) > 16) throw Error('receipt-store-capacity');
       return entries;
     }
     function trim(entries, protectedOrigin) {
       for (const entry of entries) while (entry.history.length > MAX_CONTEXT_WINDOWS) lose(entry, parse(entry.history.shift()));
       while (entries.length > MAX_ORIGINS) {
-        const index = entries.findIndex(entry => entry.origin !== protectedOrigin && !entry.history.length && !entry.lost);
+        const index = entries.findIndex(entry => entry.origin !== protectedOrigin && !entry.history.length && !entry.lost && !entry.receipts.length);
         if (index < 0) return false;
         entries.splice(index, 1);
       }
@@ -283,7 +315,7 @@
         }
         candidate.guarded = [];
         candidate.raw = null;
-        if (!candidate.lost) entries.splice(entries.indexOf(candidate), 1);
+        if (!candidate.lost && !candidate.receipts.length) entries.splice(entries.indexOf(candidate), 1);
       }
       return true;
     }
@@ -322,11 +354,78 @@
       });
       if (masked) entry.state.mergeLedger(JSON.stringify(cache), { live: true });
     }
-    function request(origin, raw, kind = 'actions', beforeAt) {
+    function mergeActions(entry, raw, clock) {
+      const candidate = createState({ origin: entry.origin, now: () => clock });
+      if (!candidate.mergeLedger(raw, { live: true })) return 'schema';
+      const before = new Map((entry.state.exportLedger()?.actions || []).map(row => [row[0] + '\0' + row[1], row]));
+      const identities = new Set(before.keys());
+      for (const row of candidate.exportLedger().actions) {
+        const prior = before.get(row[0] + '\0' + row[1]); identities.add(row[0] + '\0' + row[1]);
+        if (prior && prior[4] === row[4] && prior[5] === row[5] && [2, 3, 6, 7].some(index => prior[index] !== row[index])) return 'schema';
+      }
+      if (identities.size > 2000) return 'capacity';
+      entry.state.mergeLedger(raw, { live: true }); replay(entry); maskLost(entry, before);
+      if (entry.state.exportLedger()?.actions.length !== identities.size) return 'capacity';
+      return null;
+    }
+    function resolveReceipts(entry, clock, counts) {
+      if (!entry.receipts.length) return null;
+      const waiting = [];
+      let actions = entry.state.exportLedger()?.actions || [];
+      let history;
+      for (const saved of entry.receipts) {
+        const packet = saved.packet, requested = new Set(packet.keys);
+        const matching = actions.filter(row => row[4] === packet.source && row[5] === packet.sequence && requested.has(row[1]));
+        if (matching.some(row => row[3] !== packet.type || row[6] !== packet.startedAt || row[7] !== packet.completedAt)) return 'schema';
+        const handled = new Set(matching.map(row => row[1]));
+        saved.remaining = saved.remaining.filter(index => !handled.has(packet.keys[index]));
+        if (!saved.remaining.length) continue;
+        if (!history) history = entry.history.map(raw => ({ raw, frame: parse(raw) }));
+        let selected;
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i].frame.observedAt <= packet.startedAt) { selected = history[i]; break; }
+        }
+        const raw = selected?.raw, frame = selected?.frame;
+        // Потерянное более новое pre-окно могло содержать другую identity: старое не подставляем.
+        const lost = frame && entry.lost && entry.lost[0] <= packet.startedAt &&
+          order(frame, { requestStartedAt: entry.lost[1], observedAt: entry.lost[2] }) <= 0;
+        if (!frame || lost) { waiting.push(saved); continue; }
+        if (!selected.keys) selected.keys = new Set(frame.contexts.map(row => row[1]));
+        const keys = selected.keys;
+        const indices = saved.remaining.filter(index => keys.has(packet.keys[index]));
+        if (!indices.length) { waiting.push(saved); continue; }
+        // Admission уже доказан при получении события; поздний context не продлевает его время/TTL.
+        const shadow = createState({ origin: entry.origin, now: () => saved.admittedAt });
+        if (!shadow.mergeContextLedger(raw)) return 'schema';
+        const accepted = shadow.accept({ ...packet, keys: indices.map(index => packet.keys[index]) });
+        const native = shadow.exportLedger();
+        if (accepted !== indices.length || native?.actions.length !== accepted) return 'capacity';
+        const error = mergeActions(entry, JSON.stringify(native), clock);
+        if (error) return error;
+        actions = entry.state.exportLedger()?.actions || [];
+        const resolved = new Set(indices);
+        saved.remaining = saved.remaining.filter(index => !resolved.has(index));
+        const name = packet.source + ':' + packet.sequence;
+        counts?.set(name, (counts.get(name) || 0) + accepted);
+        if (saved.remaining.length) waiting.push(saved);
+      }
+      entry.receipts = waiting;
+      return null;
+    }
+    function request(origin, raw, kind = 'actions', beforeAt, resolvedRaw) {
       if (!originValid(origin)) return Promise.resolve({ ok: false, reason: 'origin' });
-      if (!['actions', 'context'].includes(kind) || raw !== undefined && (typeof raw !== 'string' || raw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
+      if (!['actions', 'context', 'receipt'].includes(kind) || kind === 'receipt' && raw === undefined ||
+        raw !== undefined && (typeof raw !== 'string' || raw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
       if (beforeAt !== undefined && (kind !== 'context' || raw !== undefined || !Number.isFinite(beforeAt) || beforeAt < 0)) return Promise.resolve({ ok: false, reason: 'schema' });
+      if (resolvedRaw !== undefined && (kind !== 'receipt' || typeof resolvedRaw !== 'string' || resolvedRaw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
       if (pending >= 16) return Promise.resolve({ ok: false, reason: 'busy' });
+      let receiptAdmission;
+      if (kind === 'receipt') {
+        try {
+          receiptAdmission = now();
+          if (!Number.isFinite(receiptAdmission) || receiptAdmission < 0) return Promise.resolve({ ok: false, reason: 'storage' });
+        } catch (_) { return Promise.resolve({ ok: false, reason: 'storage' }); }
+      }
       pending++;
       const task = queue.then(async () => {
         snapshot = await read(ACTION_KEY);
@@ -339,9 +438,26 @@
         const clock = now();
         if (beforeAt !== undefined && beforeAt > clock) return { ok: false, reason: 'schema' };
         const entries = load(snapshot, clock); let entry = entries.find(item => item.origin === origin);
+        let nativeReceipt;
+        const receiptCounts = kind === 'receipt' ? new Map() : null;
         if (raw !== undefined) {
-          if (!entry) { entry = { origin, raw: null, history: [], lost: null, guarded: [], aware: kind === 'context', state: createState({ origin, now: () => clock }) }; entries.push(entry); }
-          if (kind === 'context') {
+          if (!entry) { entry = { origin, raw: null, history: [], lost: null, guarded: [], receipts: [], aware: kind !== 'actions', state: createState({ origin, now: () => clock }) }; entries.push(entry); }
+          if (kind === 'receipt') {
+            try {
+              const value = parse(raw), prior = entry.receipts.find(item => item.packet.source === value?.source && item.packet.sequence === value?.sequence);
+              nativeReceipt = receiptPacket(raw, clock, prior?.admittedAt ?? receiptAdmission);
+              const canonical = JSON.stringify(nativeReceipt);
+              if (prior && canonical !== prior.raw) return { ok: false, reason: 'schema' };
+              // Локально разрешённые fences сохраняются первыми: их исходные identity/observedAt неизменяемы.
+              if (resolvedRaw !== undefined) {
+                const error = mergeActions(entry, resolvedRaw, clock);
+                if (error) return { ok: false, reason: error };
+              }
+              if (!prior) entry.receipts.push({ raw: canonical, packet: nativeReceipt, admittedAt: receiptAdmission,
+                remaining: nativeReceipt.keys.map((_key, index) => index) });
+            } catch (error) { return { ok: false, reason: error.message === 'receipt-expired' ? 'expired' : 'schema' }; }
+            raw = undefined;
+          } else if (kind === 'context') {
             entry.aware = true;
             let frame;
             try { frame = contextPacket(origin, raw, clock); } catch (_) { return { ok: false, reason: 'schema' }; }
@@ -359,34 +475,37 @@
             if (index >= 0) entry.history.splice(index, 1);
             entry.history.push(normalizedRaw); entry.history.sort((a, b) => order(parse(a), parse(b)));
           } else {
-            const candidate = createState({ origin, now: () => clock });
-            if (!candidate.mergeLedger(raw, { live: true })) return { ok: false, reason: 'schema' };
-            const before = new Map((entry.state.exportLedger()?.actions || []).map(row => [row[0] + '\0' + row[1], row]));
-            const identities = new Set(before.keys());
-            for (const row of candidate.exportLedger().actions) {
-              const prior = before.get(row[0] + '\0' + row[1]); identities.add(row[0] + '\0' + row[1]);
-              if (prior && prior[4] === row[4] && prior[5] === row[5] && [2, 3, 6, 7].some(index => prior[index] !== row[index])) return { ok: false, reason: 'schema' };
-            }
-            if (identities.size > 2000) return { ok: false, reason: 'capacity' };
-            entry.state.mergeLedger(raw, { live: true }); replay(entry); maskLost(entry, before);
-            if (entry.state.exportLedger()?.actions.length !== identities.size) return { ok: false, reason: 'capacity' };
+            const error = mergeActions(entry, raw, clock);
+            if (error) return { ok: false, reason: error };
           }
         }
-        for (const item of entries) { enforceGuards(item); normalizeRaw(item); }
+        for (const item of entries) {
+          const error = resolveReceipts(item, clock, receiptCounts);
+          if (error) return { ok: false, reason: error };
+          enforceGuards(item); normalizeRaw(item);
+        }
+        if (entries.reduce((count, item) => count + item.receipts.length, 0) > 16) return { ok: false, reason: 'capacity' };
         if (!trim(entries, origin)) return { ok: false, reason: 'capacity' };
         const next = encode(entries), changed = JSON.stringify(next) !== JSON.stringify(snapshot);
         // Пустое context-чтение не мигрирует legacy storage без необходимости.
-        if (snapshot?.version !== 2 && raw === undefined &&
+        if (![2, 3].includes(snapshot?.version) && raw === undefined && !entries.some(item => item.receipts.length) &&
           !snapshot?.entries?.some(item => ['history', 'lost', 'guarded'].some(key => Object.hasOwn(item, key)))) next.version = snapshot?.version || 1;
         if (JSON.stringify(next) !== JSON.stringify(snapshot || { version: 1, entries: [] })) await write(ACTION_KEY, next);
+        if (nativeReceipt) {
+          const keys = new Set(nativeReceipt.keys), cache = entry.state.exportLedger();
+          const actions = (cache?.actions || []).filter(row => keys.has(row[1]) && row[4] === nativeReceipt.source && row[5] === nativeReceipt.sequence);
+          // Freshness ответа проверяется после записи; сбой часов не отменяет уже сохранённое событие.
+          let emittedAt;
+          try { emittedAt = now(); } catch (_) {}
+          return { ok: true, changed, accepted: receiptCounts.get(nativeReceipt.source + ':' + nativeReceipt.sequence) || 0,
+            pending: entry.receipts.find(item => item.packet.source === nativeReceipt.source && item.packet.sequence === nativeReceipt.sequence)?.remaining.length || 0,
+            raw: actions.length ? JSON.stringify({ ...cache, actions }) : null,
+            live: Number.isFinite(emittedAt) && emittedAt >= nativeReceipt.completedAt && emittedAt - nativeReceipt.completedAt <= 30000 };
+        }
         if (raw === undefined) {
           if (kind === 'actions') return { ok: true, raw: entry?.raw || null };
-          let contextRaw = null;
           // Для cold native receipt подходит только окно, завершившееся до начала POST.
-          for (let i = (entry?.history.length || 0) - 1; i >= 0; i--) {
-            if (beforeAt === undefined || parse(entry.history[i]).observedAt <= beforeAt) { contextRaw = entry.history[i]; break; }
-          }
-          return { ok: true, raw: contextRaw, actions: entry?.raw || null };
+          return { ok: true, raw: contextBefore(entry, beforeAt), actions: entry?.raw || null };
         }
         return { ok: true, changed };
       }).catch(() => ({ ok: false, reason: 'storage' }));
@@ -420,7 +539,7 @@
     function changed(changes, area, expected) {
       if (area !== 'local' || !started || expected !== generation || !allowed() || !changes?.[ACTION_KEY]) return;
       try {
-        const origin = getOrigin(), pick = value => [1, 2].includes(value?.version) && Array.isArray(value.entries) && value.entries.length <= MAX_ORIGINS
+        const origin = getOrigin(), pick = value => [1, 2, 3].includes(value?.version) && Array.isArray(value.entries) && value.entries.length <= MAX_ORIGINS
           ? value.entries.find(entry => entry?.origin === origin)?.raw : null;
         const raw = pick(changes[ACTION_KEY].newValue), beforeRaw = pick(changes[ACTION_KEY].oldValue);
         if (typeof raw !== 'string' || raw.length > MAX_RAW || beforeRaw?.length > MAX_RAW) return;

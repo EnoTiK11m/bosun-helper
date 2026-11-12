@@ -158,6 +158,25 @@ async function workerCases() {
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'read', raw: contextRaw })).ok, false);
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'read' }, { ...sender, frameId: 1 })).ok, false);
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw.replace('bosun.example.test', 'other.example.test') })).ok, false);
+  const receiptAt = Date.now(), receipt = JSON.stringify({ version: 1, source: 'c'.repeat(32), sequence: 1, type: 'note',
+    keys: ['synthetic.cold{}'], startedAt: receiptAt - 2, completedAt: receiptAt - 1 });
+  const pending = await invoke({ protocol: actionProtocol, operation: 'receipt', raw: receipt });
+  assert.equal(pending.ok, true); assert.equal(pending.pending, 1); assert.equal(data[api.ACTION_KEY].version, 3);
+  const resolved = createState({ origin: 'https://bosun.example.test', now: () => receiptAt });
+  resolved.mergeContextLedger(JSON.stringify({ version: 1, origin: 'https://bosun.example.test', observedAt: receiptAt - 10,
+    requestStartedAt: receiptAt - 20, conflicted: false, truncated: false, contexts: [['2', 'synthetic.cold{}', 'absent',
+      { known: true, total: 0, active: 0, timesKnown: true, maxAll: null, maxActive: null }]] }));
+  resolved.accept(JSON.parse(receipt));
+  const routed = await invoke({ protocol: actionProtocol, operation: 'receipt', raw: receipt, resolved: JSON.stringify(resolved.exportLedger()) });
+  assert.equal(routed.ok, true); assert.equal(routed.pending, 0);
+  assert.equal(JSON.parse(routed.raw).actions[0][2], receiptAt - 10, 'Worker did not forward the resolved native ledger atomically');
+  for (const message of [
+    { protocol: contextProtocol, operation: 'receipt', raw: receipt },
+    { protocol: actionProtocol, operation: 'receipt' },
+    { protocol: actionProtocol, operation: 'receipt', raw: receipt, extra: true },
+    { protocol: actionProtocol, operation: 'receipt', raw: receipt, resolved: null }
+  ]) assert.equal((await invoke(message)).ok, false);
+  assert.equal((await invoke({ protocol: actionProtocol, operation: 'receipt', raw: receipt }, { ...sender, frameId: 1 })).ok, false);
   assert.equal((await invoke({ protocol, operation: 'read' })).raw, raw, 'Action storage changed the original marker ledger');
 }
 async function actionStoreCases() {
@@ -246,7 +265,9 @@ async function actionClientCases() {
   [...active][0]({ [api.ACTION_KEY]: { newValue: { version: 2, entries: [{ origin: 'https://bosun.example.test', raw: actionRaw(++clock, 3) }] } } }, 'local');
   assert.equal(restored.length, beforeCorrupt + 2, 'Causal wrapper did not deliver its native delta');
   [...active][0]({ [api.ACTION_KEY]: { newValue: { version: 3, entries: [{ origin: 'https://bosun.example.test', raw: actionRaw(++clock, 4) }] } } }, 'local');
-  assert.equal(restored.length, beforeCorrupt + 2, 'Unknown wrapper was accepted');
+  assert.equal(restored.length, beforeCorrupt + 3, 'Receipt wrapper did not deliver its native delta');
+  [...active][0]({ [api.ACTION_KEY]: { newValue: { version: 4, entries: [{ origin: 'https://bosun.example.test', raw: actionRaw(++clock, 5) }] } } }, 'local');
+  assert.equal(restored.length, beforeCorrupt + 3, 'Unknown wrapper was accepted');
   assert.ok(errors.length > 0); assert.equal(JSON.stringify(errors).includes('private'), false);
   const readsBefore = calls.filter(call => call.message.operation === 'read').length;
   client.publish(liveRaw); client.publish(actionRaw(clock, 2));
@@ -369,8 +390,8 @@ async function causalStoreCases() {
   assert.equal((await store.request(origin, 'x'.repeat(api.MAX_RAW + 1), 'context')).reason, 'schema');
   assert.equal((await store.request(origin, frame(clock + 1, clock + 2), 'context')).reason, 'schema');
   assert.equal(JSON.stringify(value), preserved);
-  const saved = value; value = { version: 3, entries: [] };
-  assert.equal((await store.request(origin)).reason, 'storage'); assert.equal(value.version, 3);
+  const saved = value; value = { version: 4, entries: [] };
+  assert.equal((await store.request(origin)).reason, 'storage'); assert.equal(value.version, 4);
   value = JSON.parse(JSON.stringify(saved)); value.entries[0].history[0] = JSON.stringify({ version: 2 }); preserved = JSON.stringify(value);
   assert.equal((await store.request(origin)).reason, 'storage'); assert.equal(JSON.stringify(value), preserved); value = saved;
   clock += 600001;
@@ -408,5 +429,187 @@ async function causalStoreCases() {
   assert.equal((await edgeStore.request(origin, JSON.stringify(edgeRaw))).ok, true);
   assert.equal(JSON.parse(edgeValue.entries[0].raw).actions[0][8], 'absent', 'TTL crossing during decode silently discarded a required pre-action proof');
 }
-storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(causalStoreCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
+async function nativeReceiptCases() {
+  let value, clock = 1000000, fail = false, writes = 0;
+  const origin = 'https://bosun.example.test', key = 'synthetic.receipt{}';
+  const options = { createState, now: () => clock, read: async () => value,
+    write: async (_key, next) => { if (fail) throw Error('synthetic storage failure'); value = next; writes++; } };
+  const store = api.createCausalStore(options), source = 'a'.repeat(32);
+  const proof = count => ({ known: true, total: count, active: count, timesKnown: true,
+    maxAll: count ? [0, 0, count] : null, maxActive: count ? [0, 0, count] : null });
+  const frame = (start, end, count = 1) => JSON.stringify({ version: 1, origin, observedAt: end, requestStartedAt: start,
+    conflicted: false, truncated: false, contexts: [['1', key, count ? 'present' : 'absent', proof(count)]] });
+  const packet = { version: 1, source, sequence: 1, type: 'note', keys: [key], startedAt: clock - 200, completedAt: clock - 100 };
+  await store.request(origin, frame(clock - 90, clock - 80), 'context');
+  const admitted = await store.request(origin, JSON.stringify(packet), 'receipt');
+  assert.equal(admitted.ok, true); assert.equal(admitted.pending, 1); assert.equal(admitted.raw, null);
+  assert.equal(value.version, 3);
+  assert.equal(JSON.parse((await store.request(origin)).raw || 'null'), null, 'Unknown identity created a native fence');
+  const admission = value.entries[0].receipts[0].admittedAt;
+  clock += 31000;
+  const restarted = api.createCausalStore(options);
+  assert.equal((await restarted.request(origin, frame(999790, 999795), 'context')).ok, true);
+  const native = JSON.parse((await restarted.request(origin)).raw), row = native.actions[0];
+  assert.equal(row[0], '1'); assert.equal(row[1], key); assert.equal(row[4], source); assert.equal(row[8], 'pending');
+  assert.equal(row[6], packet.startedAt); assert.equal(row[7], packet.completedAt);
+  assert.equal(row[15], 999790); assert.equal(row[16], 999795);
+  assert.equal(admission, 1000000, 'Delayed resolution renewed admission time');
+  assert.equal(value.entries[0].receipts, undefined);
+  const prior = JSON.stringify(value), beforeWrites = writes;
+  assert.equal((await restarted.request(origin, JSON.stringify(packet), 'receipt')).ok, false, 'An expired new admission was accepted');
+  assert.equal(JSON.stringify(value), prior); assert.equal(writes, beforeWrites);
+  clock = packet.completedAt + 600001;
+  assert.equal((await restarted.request(origin)).raw, null, 'Native TTL was extended by delayed resolution');
+  assert.equal((await restarted.request(origin, JSON.stringify({ ...packet, source: 'bad' }), 'receipt')).ok, false);
+  fail = true;
+  const fresh = { ...packet, sequence: 2, startedAt: clock - 20, completedAt: clock - 10 };
+  const failedSnapshot = JSON.stringify(value);
+  assert.equal((await restarted.request(origin, JSON.stringify(fresh), 'receipt')).reason, 'storage');
+  assert.equal(JSON.stringify(value), failedSnapshot);
+  fail = false; clock = 2000000; value = undefined;
+  const current = { ...packet, startedAt: clock - 200, completedAt: clock - 100 };
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    value = undefined;
+    const operations = [() => store.request(origin, JSON.stringify(current), 'receipt'),
+      () => store.request(origin, frame(clock - 250, clock - 240), 'context'),
+      () => store.request(origin, frame(clock - 90, clock - 80), 'context')];
+    for (const index of order) assert.equal((await operations[index]()).ok, true);
+    const rows = JSON.parse((await api.createCausalStore(options).request(origin)).raw).actions;
+    assert.equal(rows.length, 1); assert.equal(rows[0][8], 'pending'); assert.equal(rows[0][16], clock - 240);
+  }
+  const observed = createState({ origin, now: () => clock, getIdentity: () => ({ id: '1', key }), readHistory: () => proof(1) });
+  observed.mergeLedger((await store.request(origin)).raw, { live: true });
+  assert.equal(observed.describe({}, 'NeedAck', { hasUserComment: true }, { sourceComplete: true, identityUnique: true,
+    requestStartedAt: clock - 70, observedAt: clock - 60 }).status, 'absent', 'A previously existing Note confirmed the new receipt');
+  await store.request(origin, JSON.stringify(observed.exportLedger()));
+  const negativeSnapshot = JSON.stringify(value), writesBeforeReplay = writes;
+  const duplicate = await store.request(origin, JSON.stringify(current), 'receipt');
+  assert.equal(duplicate.accepted, 0); assert.equal(duplicate.pending, 0);
+  assert.equal(JSON.parse(duplicate.raw).actions[0][8], 'absent', 'Replay reset a confirmed negative read to pending');
+  assert.equal(JSON.stringify(value), negativeSnapshot); assert.equal(writes, writesBeforeReplay);
+  for (const patch of [{ type: 'ack' }, { completedAt: clock - 99 }, { extra: true }, { source: 'invalid' },
+    { version: 2 }, { keys: [key, key] }, { keys: ['x'.repeat(2049)] }, { completedAt: clock + 1 }]) {
+    assert.equal((await store.request(origin, JSON.stringify({ ...current, ...patch }), 'receipt')).ok, false);
+    assert.equal(JSON.stringify(value), negativeSnapshot);
+  }
+  const ack = { ...current, sequence: 2, type: 'ack', startedAt: clock - 50, completedAt: clock - 40 };
+  assert.equal((await store.request(origin, JSON.stringify(ack), 'receipt')).accepted, 1);
+  const late = { ...current, source: 'b'.repeat(32), startedAt: clock - 170, completedAt: clock - 30 };
+  assert.equal((await store.request(origin, JSON.stringify(late), 'receipt')).ok, true);
+  const winner = JSON.parse((await store.request(origin)).raw).actions[0];
+  assert.equal(winner[3], 'ack'); assert.equal(winner[5], 2); assert.equal(winner[17], late.completedAt, 'Late receipt failed to advance the winning floor');
+
+  value = undefined;
+  await store.request(origin, frame(clock - 350, clock - 340), 'context');
+  const warm = createState({ origin, now: () => clock });
+  warm.mergeContextLedger(frame(clock - 250, clock - 240)); warm.accept(current);
+  const warmRaw = JSON.stringify(warm.exportLedger());
+  const atomicWarm = await store.request(origin, JSON.stringify(current), 'receipt', undefined, warmRaw);
+  assert.equal(atomicWarm.ok, true); assert.equal(atomicWarm.pending, 0);
+  assert.equal(JSON.parse(atomicWarm.raw).actions[0][2], clock - 240, 'Worker replaced the locally resolved immutable observedAt with older context');
+  assert.equal((await store.request(origin, warmRaw)).ok, true, 'Atomic receipt made later warm ledger updates incompatible');
+  const warmSnapshot = JSON.stringify(value);
+  for (const resolved of [null, '{}', 'x'.repeat(api.MAX_RAW + 1)]) {
+    assert.equal((await store.request(origin, JSON.stringify(current), 'receipt', undefined, resolved)).ok, false);
+    assert.equal(JSON.stringify(value), warmSnapshot);
+  }
+
+  value = undefined; clock = 3000000;
+  const bulk = { ...current, keys: Array.from({ length: 48 }, (_, i) => 'synthetic.bulk{node=' + i + '}'),
+    startedAt: clock - 200, completedAt: clock - 100 };
+  const fragment = (start, end) => JSON.stringify({ version: 1, origin, requestStartedAt: clock - 250, observedAt: clock - 240,
+    conflicted: false, truncated: true, contexts: bulk.keys.slice(start, end).map((key, i) => [String(start + i + 1), key, 'absent', proof(0)]) });
+  await store.request(origin, fragment(0, 24), 'context');
+  const partial = await store.request(origin, JSON.stringify(bulk), 'receipt');
+  assert.equal(partial.accepted, 24); assert.equal(partial.pending, 24);
+  const firstRows = JSON.parse(partial.raw).actions;
+  const partialSnapshot = JSON.stringify(value), firstAdmission = value.entries[0].receipts[0].admittedAt;
+  // Части принадлежат исходному API-окну, а не новому времени получения сообщения.
+  const missing = fragment(24, 48);
+  fail = true; clock += 31000;
+  assert.equal((await store.request(origin, missing, 'context')).reason, 'storage');
+  assert.equal(JSON.stringify(value), partialSnapshot, 'Failed replay mutated stored remaining indices'); fail = false;
+  assert.equal((await api.createCausalStore(options).request(origin, missing, 'context')).ok, true);
+  const allRows = JSON.parse((await store.request(origin)).raw).actions;
+  assert.equal(allRows.length, 48); assert.equal(value.entries[0].receipts, undefined);
+  assert.deepEqual(allRows.filter(row => Number(row[0]) <= 24), firstRows, 'Late partial replay changed already resolved identities');
+  assert.equal(firstAdmission, 3000000);
+
+  value = undefined; clock = 3500000;
+  const identityFrame = (start, end, id) => {
+    const value = JSON.parse(frame(start, end)); value.contexts[0][0] = id; return JSON.stringify(value);
+  };
+  const ambiguous = { ...current, startedAt: clock - 200, completedAt: clock - 100 };
+  await store.request(origin, identityFrame(clock - 250, clock - 240, '2'), 'context');
+  for (let i = 0; i < 8; i++) await store.request(origin, identityFrame(clock - 190 + i * 10, clock - 189 + i * 10, '2'), 'context');
+  assert.equal((await store.request(origin, JSON.stringify(ambiguous), 'receipt')).pending, 1);
+  await store.request(origin, identityFrame(clock - 260, clock - 255, '1'), 'context');
+  assert.equal((await store.request(origin)).raw, null, 'Lost newer proof allowed an older State.Id to claim the native receipt');
+  await store.request(origin, identityFrame(clock - 245, clock - 235, '2'), 'context');
+  assert.equal(JSON.parse((await store.request(origin)).raw).actions[0][0], '2');
+
+  value = undefined; clock = 4000000;
+  const orphan = index => JSON.stringify({ ...current, sequence: index, keys: ['synthetic.orphan{node=' + index + '}'],
+    startedAt: clock - 20, completedAt: clock - 10 });
+  for (let i = 1; i <= 16; i++) assert.equal((await store.request(origin, orphan(i), 'receipt')).pending, 1);
+  const fullQueue = JSON.stringify(value);
+  assert.equal((await store.request(origin, orphan(17), 'receipt')).reason, 'capacity'); assert.equal(JSON.stringify(value), fullQueue);
+  for (const mutate of [saved => { saved.remaining = [1]; }, saved => { saved.admittedAt = clock + 1; },
+    saved => { saved.raw = JSON.stringify({ ...JSON.parse(saved.raw), version: 2 }); }]) {
+    value = JSON.parse(fullQueue); mutate(value.entries[0].receipts[0]); const bad = JSON.stringify(value);
+    assert.equal((await store.request(origin)).reason, 'storage'); assert.equal(JSON.stringify(value), bad);
+  }
+  value = JSON.parse(fullQueue); clock += 600001;
+  assert.equal((await store.request(origin)).raw, null); assert.equal(value.entries.length, 0, 'Expired unresolved receipts were retained');
+
+  value = undefined; clock = 5000000;
+  for (let i = 0; i < 4; i++) assert.equal((await store.request('https://receipt' + i + '.example.test', orphan(1), 'receipt')).ok, true);
+  const originSnapshot = JSON.stringify(value);
+  assert.equal((await store.request('https://fifth.example.test', orphan(1), 'receipt')).reason, 'capacity');
+  assert.equal(JSON.stringify(value), originSnapshot, 'Origin pressure evicted an unresolved native operation');
+  value = undefined;
+  const bigKeys = Array.from({ length: 500 }, (_, i) => 'synthetic.' + 'x'.repeat(900) + i);
+  for (let i = 1; i <= 2; i++) {
+    const large = JSON.stringify({ ...JSON.parse(orphan(i)), keys: bigKeys }); assert.ok(large.length <= api.MAX_RAW);
+    assert.equal((await store.request(origin, large, 'receipt')).ok, true); assert.ok(JSON.stringify(value).length <= api.ACTION_STORAGE_LIMIT);
+  }
+  const bounded = JSON.stringify(value);
+  assert.equal((await store.request(origin, JSON.stringify({ ...JSON.parse(orphan(3)), keys: bigKeys }), 'receipt')).reason, 'capacity');
+  assert.equal(JSON.stringify(value), bounded);
+}
+async function nativeReceiptTimingCases() {
+  const origin = 'https://bosun.example.test', source = 'f'.repeat(32);
+  const raw = clock => JSON.stringify({ version: 1, source, sequence: 1, type: 'note', keys: ['synthetic.timing{}'],
+    startedAt: clock - 2, completedAt: clock - 1 });
+  const names = ['receipt admission before slow read', 'live flag after slow write', 'clock failure after committed write'];
+  const results = await Promise.allSettled([
+    (async () => {
+      let clock = 8000000, release, value;
+      const store = api.createCausalStore({ createState, now: () => clock,
+        read: () => new Promise(resolve => { release = resolve; }), write: async (_key, next) => { value = next; } });
+      const pending = store.request(origin, raw(clock), 'receipt'); await settle();
+      clock += 31000; release(undefined);
+      const response = await pending;
+      assert.equal(response.ok, true, 'A fresh received event expired while waiting for storage');
+      assert.equal(value.entries[0].receipts[0].admittedAt, 8000000);
+      assert.equal(response.live, false);
+    })(),
+    (async () => {
+      let clock = 9000000;
+      const store = api.createCausalStore({ createState, now: () => clock, read: async () => undefined,
+        write: async () => { clock += 31000; } });
+      const response = await store.request(origin, raw(clock), 'receipt');
+      assert.equal(response.ok, true); assert.equal(response.live, false, 'A delayed reply retained a stale live flag');
+    })(),
+    (async () => {
+      let calls = 0, saved = false;
+      const store = api.createCausalStore({ createState, now: () => { if (++calls === 3) throw Error('synthetic clock failure'); return 10000000; },
+        read: async () => undefined, write: async () => { saved = true; } });
+      const response = await store.request(origin, raw(10000000), 'receipt');
+      assert.equal(saved, true); assert.equal(response.ok, true); assert.equal(response.live, false);
+    })()
+  ]);
+  assert.deepEqual(results.flatMap((result, index) => result.status === 'rejected' ? [names[index] + ': ' + result.reason.message] : []), []);
+}
+storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
   .catch(error => { console.error(error); process.exitCode = 1; });

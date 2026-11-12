@@ -521,6 +521,46 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal((await value(ledgerStorage.client, 'chrome.runtime.sendMessage({protocol:"bosun-note-context-v1",operation:"read"})')).ok, false);
     assert.equal(causalProbe.alertsRequests, 0, 'Context/action storage added API polling to the action page');
     assert.deepEqual(causalProbe.errors, []); await closePage(causalProbe);
+    const receiptPage = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&receipt-close=1`);
+    const receiptContext = await isolated(receiptPage, ledgerId), receiptStamp = Date.now();
+    const receiptPacket = { version: 1, source: 'd'.repeat(32), sequence: 1, type: 'note', keys: ['synthetic.cold{}'],
+      startedAt: receiptStamp - 20, completedAt: receiptStamp - 10 };
+    const receiptTarget = await waitFor(async () => (await (await fetch(debugOrigin + '/json/list')).json()).find(target =>
+      target.type === 'service_worker' && target.url.includes(ledgerId)), 'receipt worker target');
+    const receiptWorkerClient = new CdpClient(receiptTarget.webSocketDebuggerUrl); await receiptWorkerClient.send('Runtime.enable');
+    // Задержка существует только в fixture: вкладка закрывается до реальной записи и ответа worker.
+    await value(receiptWorkerClient, `globalThis.__receiptOriginalSet=chrome.storage.local.set;
+      chrome.storage.local.set=function(data,callback){if(data.bosunNoteActionsV1?.entries?.some(entry=>entry.receipts?.length)){
+        globalThis.__receiptHeldWrite=()=>globalThis.__receiptOriginalSet.call(chrome.storage.local,data,callback);
+      }else globalThis.__receiptOriginalSet.call(chrome.storage.local,data,callback);};true`);
+    await value(receiptPage.client, `void chrome.runtime.sendMessage(${JSON.stringify({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })}).catch(()=>{})`, receiptContext);
+    await waitFor(async () => value(receiptWorkerClient, 'Boolean(globalThis.__receiptHeldWrite)'), 'receipt write gate');
+    await closePage(receiptPage);
+    await value(receiptWorkerClient, 'chrome.storage.local.set=globalThis.__receiptOriginalSet;globalThis.__receiptHeldWrite();globalThis.__receiptHeldWrite=null;true');
+    await waitFor(async () => value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1.entries.some(entry=>entry.receipts?.length===1))'), 'receipt persisted after source close');
+    assert.equal(await value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1.version)'), 3);
+    receiptWorkerClient.close();
+    const receiptWorkerVersion = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'receipt worker before restart');
+    await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: receiptWorkerVersion.versionId });
+    await waitFor(async () => versions.get(receiptWorkerVersion.versionId)?.runningStatus === 'stopped', 'receipt worker stopped');
+    const receiptResolver = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&receipt-resolve=1`);
+    const resolverContext = await isolated(receiptResolver, ledgerId);
+    const receiptSend = message => value(receiptResolver.client, `chrome.runtime.sendMessage(${JSON.stringify(message)})`, resolverContext);
+    const receiptFrame = (start, end) => JSON.stringify({ version: 1, origin: causalOrigin, requestStartedAt: start, observedAt: end,
+      conflicted: false, truncated: false, contexts: [['1010', 'synthetic.cold{}', 'absent', emptyProof]] });
+    assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'write', raw: receiptFrame(receiptStamp, receiptStamp + 1) })).ok, true);
+    assert.equal(JSON.parse((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'read' })).raw).actions.some(row => row[0] === '1010'), false, 'Post-action context resolved an unknown identity');
+    assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'write', raw: receiptFrame(receiptStamp - 40, receiptStamp - 30) })).ok, true);
+    const receiptNative = JSON.parse((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'read' })).raw).actions.find(row => row[0] === '1010');
+    assert.equal(receiptNative[4], receiptPacket.source); assert.equal(receiptNative[8], 'pending');
+    assert.equal(receiptNative[6], receiptPacket.startedAt); assert.equal(receiptNative[7], receiptPacket.completedAt);
+    assert.equal(receiptNative[16], receiptStamp - 30);
+    assert.equal((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })).accepted, 0);
+    assert.equal((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket), extra: true })).ok, false);
+    assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })).ok, false);
+    assert.equal((await value(ledgerStorage.client, `chrome.runtime.sendMessage(${JSON.stringify({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })})`)).ok, false);
+    assert.equal(receiptPage.alertsRequests + receiptResolver.alertsRequests, 0, 'Receipt persistence added API polling');
+    assert.deepEqual(receiptResolver.errors, []); await closePage(receiptResolver);
     assert.deepEqual(workerErrors, []);
     await closePage(ledgerStorage);
     await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);
