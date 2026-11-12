@@ -591,6 +591,59 @@
         void send({ operation: 'write', raw }).then(() => { writes--; if (started && queued) void flush(); });
       } else { queued = raw; void flush(); }
     }
+    async function publishContext(raw) {
+      if (!started || !allowed() || typeof raw !== 'string') return false;
+      if (raw.length > MAX_RAW) { fail('capacity'); return false; }
+      if (writes >= 16) { fail('busy'); return false; }
+      writes++;
+      try {
+        // Каждое окно отправляется отдельно: coalescing мог бы потерять необходимый pre-action proof.
+        const response = await send({ protocol: CONTEXT_PROTOCOL, operation: 'write', raw });
+        if (response?.ok !== true) { if (response?.ok) fail('response'); return false; }
+        if (typeof response.changed !== 'boolean') { fail('response'); return false; }
+        return true;
+      } finally { writes--; if (started && queued) void flush(); }
+    }
+    async function receiveReceipt(raw, resolved) {
+      if (!started || !allowed() || typeof raw !== 'string') return false;
+      if (raw.length > MAX_RAW || resolved !== undefined && (typeof resolved !== 'string' || resolved.length > MAX_RAW)) { fail('capacity'); return false; }
+      let packet;
+      try {
+        packet = JSON.parse(raw);
+        const fields = ['version', 'source', 'sequence', 'type', 'keys', 'startedAt', 'completedAt'];
+        if (!packet || Object.keys(packet).length !== fields.length || Object.keys(packet).some(key => !fields.includes(key)) ||
+          packet.version !== 1 || typeof packet.source !== 'string' || !/^[a-f0-9]{32}$/.test(packet.source) ||
+          !Number.isSafeInteger(packet.sequence) || packet.sequence < 1 || !['note', 'ack'].includes(packet.type) ||
+          !Array.isArray(packet.keys) || !packet.keys.length || packet.keys.length > 2000 ||
+          packet.keys.some(key => typeof key !== 'string' || !key || key.length > 2048) || new Set(packet.keys).size !== packet.keys.length ||
+          !Number.isFinite(packet.startedAt) || packet.startedAt < 0 || !Number.isFinite(packet.completedAt) || packet.completedAt < packet.startedAt) throw Error('schema');
+      } catch (_) { fail('schema'); return false; }
+      if (writes >= 16) { fail('busy'); return false; }
+      const expected = generation; writes++;
+      try {
+        const response = await send({ operation: 'receipt', raw, ...(resolved !== undefined ? { resolved } : {}) });
+        if (response?.ok !== true) { if (response?.ok) fail('response'); return false; }
+        if (!started || expected !== generation || !allowed()) return false;
+        const fields = ['ok', 'changed', 'accepted', 'pending', 'raw', 'live'];
+        if (Object.keys(response).some(key => !fields.includes(key)) || typeof response.changed !== 'boolean' || typeof response.live !== 'boolean' ||
+          !Number.isSafeInteger(response.accepted) || response.accepted < 0 || response.accepted > packet.keys.length ||
+          !Number.isSafeInteger(response.pending) || response.pending < 0 || response.pending > packet.keys.length ||
+          response.raw !== null && (typeof response.raw !== 'string' || response.raw.length > MAX_RAW)) throw Error('response');
+        if (response.raw !== null) {
+          const value = JSON.parse(response.raw), requested = new Set(packet.keys), seen = new Set(), origin = getOrigin();
+          if (value?.version !== 2 || value.origin !== origin || !Array.isArray(value.actions) || value.actions.length > packet.keys.length ||
+            value.actions.some(row => {
+              if (!Array.isArray(row) || row.length !== 18 || !requested.has(row[1]) || seen.has(row[1]) || row[3] !== packet.type ||
+                row[4] !== packet.source || row[5] !== packet.sequence || row[6] !== packet.startedAt || row[7] !== packet.completedAt) return true;
+              seen.add(row[1]); return false;
+            }) || !createState({ origin, now }).mergeLedger(response.raw)) throw Error('response');
+          const current = now(), live = response.live && Number.isFinite(current) && current >= packet.completedAt && current - packet.completedAt <= 30000;
+          deliver(response.raw, live, expected);
+        }
+        return true;
+      } catch (_) { fail('response'); return false; }
+      finally { writes--; if (started && queued) void flush(); }
+    }
     function start() {
       if (started || !allowed()) return;
       started = true; generation++; startedAt = now();
@@ -606,7 +659,7 @@
       try { if (listener) event?.removeListener?.(listener); } catch (_) { fail('cleanup'); }
       event = null; listener = null;
     }
-    return Object.freeze({ start, stop, publish });
+    return Object.freeze({ start, stop, publish, publishContext, receiveReceipt });
   }
   globalThis.BosunHelperNoteLedger = Object.freeze({ createStore, createClient, createActionStore, createCausalStore, createActionClient,
     KEY, PROTOCOL, MAX_RAW, ACTION_KEY, ACTION_PROTOCOL, ACTION_STORAGE_LIMIT, CONTEXT_PROTOCOL, MAX_CONTEXT_WINDOWS });

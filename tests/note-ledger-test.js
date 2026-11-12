@@ -611,5 +611,75 @@ async function nativeReceiptTimingCases() {
   ]);
   assert.deepEqual(results.flatMap((result, index) => result.status === 'rejected' ? [names[index] + ': ' + result.reason.message] : []), []);
 }
-storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
+async function receiptClientCases() {
+  let clock = 1000000, run = true;
+  const calls = [], restored = [], errors = [], listeners = new Set(), origin = 'https://bosun.example.test';
+  const runtime = { lastError: null, sendMessage: (message, callback) => calls.push({ message, callback }) };
+  const client = api.createActionClient({ getRuntime: () => runtime,
+    getChanges: () => ({ addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) }),
+    getOrigin: () => origin, createState, now: () => clock, canRun: () => run,
+    restore: (raw, metadata) => restored.push({ raw, ...metadata }), reportDiagnostics: (...args) => errors.push(args) });
+  const packet = () => ({ version: 1, source: 'a'.repeat(32), sequence: 1, type: 'note', keys: ['synthetic.client{}'],
+    startedAt: clock - 20, completedAt: clock - 10 });
+  const ledger = receipt => {
+    const value = JSON.parse(actionRaw(clock)); const row = value.actions[0];
+    row[1] = receipt.keys[0]; row[2] = receipt.startedAt - 10; row[3] = receipt.type; row[4] = receipt.source; row[5] = receipt.sequence;
+    row[6] = receipt.startedAt; row[7] = receipt.completedAt; row[15] = receipt.startedAt - 20; row[16] = receipt.startedAt - 10;
+    return JSON.stringify(value);
+  };
+  const response = raw => ({ ok: true, changed: true, accepted: 1, pending: 0, raw, live: true });
+  const start = client.start(); calls.at(-1).callback({ ok: true, raw: null }); await start;
+  const firstContext = client.publishContext('context-1'), secondContext = client.publishContext('context-2');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(-2).map(item => item.message))), [
+    { protocol: api.CONTEXT_PROTOCOL, operation: 'write', raw: 'context-1' },
+    { protocol: api.CONTEXT_PROTOCOL, operation: 'write', raw: 'context-2' }
+  ], 'Context windows were coalesced or sent through the native protocol');
+  calls.at(-2).callback({ ok: true, changed: true }); calls.at(-1).callback({ ok: true, changed: true });
+  assert.deepEqual(await Promise.all([firstContext, secondContext]), [true, true]);
+  const current = packet(), ownRaw = ledger(current), receipt = client.receiveReceipt(JSON.stringify(current), ownRaw);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).message)), { protocol: api.ACTION_PROTOCOL, operation: 'receipt', raw: JSON.stringify(current), resolved: ownRaw });
+  calls.at(-1).callback(response(ownRaw)); assert.equal(await receipt, true); assert.equal(restored.at(-1).live, true);
+  const beforeStale = restored.length, stale = client.receiveReceipt(JSON.stringify(current));
+  client.stop(); const restarted = client.start(); calls.at(-1).callback({ ok: true, raw: null }); await restarted;
+  calls.find(item => item.message.operation === 'receipt' && item.message.resolved === undefined).callback(response(ownRaw));
+  await stale; assert.equal(restored.length, beforeStale);
+  const delayedPacket = packet(), delayedRaw = ledger(delayedPacket);
+  const delayed = client.receiveReceipt(JSON.stringify(delayedPacket)); clock += 31000;
+  calls.at(-1).callback(response(delayedRaw)); assert.equal(await delayed, true);
+  assert.equal(restored.at(-1).live, false, 'Late IPC reply promoted an old pending event');
+  const ack = { ...packet(), type: 'ack', sequence: 2 }, ackTask = client.receiveReceipt(JSON.stringify(ack));
+  calls.at(-1).callback(response(ledger(ack))); assert.equal(await ackTask, true);
+  assert.equal(JSON.parse(restored.at(-1).raw).actions[0][3], 'ack');
+  for (const mutate of [value => { value.origin = 'https://other.example.test'; },
+    value => { value.actions[0][4] = 'b'.repeat(32); }, value => { value.actions[0][5]++; },
+    value => { value.actions[0][6]--; }, value => { value.actions[0][1] = 'synthetic.other{}'; },
+    value => { value.actions.push(value.actions[0]); }, value => { value.private = 'synthetic private-value'; }]) {
+    const next = packet(), value = JSON.parse(ledger(next)); mutate(value);
+    const count = restored.length, task = client.receiveReceipt(JSON.stringify(next));
+    calls.at(-1).callback(response(JSON.stringify(value))); assert.equal(await task, false);
+    assert.equal(restored.length, count, 'Invalid receipt delta reached restore');
+  }
+  const oldCount = calls.length;
+  assert.equal(await client.receiveReceipt('malformed'), false);
+  assert.equal(await client.receiveReceipt(JSON.stringify({ ...packet(), extra: true })), false);
+  assert.equal(await client.receiveReceipt(JSON.stringify(packet()), 'x'.repeat(api.MAX_RAW + 1)), false);
+  assert.equal(await client.publishContext('x'.repeat(api.MAX_RAW + 1)), false); assert.equal(calls.length, oldCount);
+  const heldStart = calls.length, held = Array.from({ length: 16 }, (_, i) => client.publishContext('held-' + i));
+  assert.equal(calls.length - heldStart, 16);
+  assert.equal(await client.receiveReceipt(JSON.stringify(packet())), false);
+  assert.equal(await client.publishContext('overflow'), false); assert.equal(calls.length - heldStart, 16);
+  for (const call of calls.slice(heldStart)) call.callback({ ok: true, changed: true });
+  assert.equal((await Promise.all(held)).every(Boolean), true);
+  const failed = client.publishContext('failed'); calls.at(-1).callback({ ok: false, reason: 'storage' });
+  assert.equal(await failed, false);
+  const malformed = client.publishContext('invalid-reply'); calls.at(-1).callback({ ok: true }); assert.equal(await malformed, false);
+  const truthy = client.receiveReceipt(JSON.stringify(packet())), beforeTruthy = errors.length;
+  calls.at(-1).callback({ ...response(ledger(packet())), ok: 1 }); assert.equal(await truthy, false);
+  assert.equal(errors.length, beforeTruthy + 1, 'Invalid truthy success was silently ignored');
+  run = false; const whenDisabled = calls.length;
+  assert.equal(await client.receiveReceipt(JSON.stringify(packet())), false); assert.equal(await client.publishContext('disabled'), false);
+  assert.equal(calls.length, whenDisabled); client.stop(); assert.equal(listeners.size, 0);
+  assert.equal(JSON.stringify(errors).includes('private-value'), false);
+}
+storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(receiptClientCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
   .catch(error => { console.error(error); process.exitCode = 1; });

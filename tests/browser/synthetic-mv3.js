@@ -559,6 +559,30 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket), extra: true })).ok, false);
     assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })).ok, false);
     assert.equal((await value(ledgerStorage.client, `chrome.runtime.sendMessage(${JSON.stringify({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })})`)).ok, false);
+    const transport = await value(receiptResolver.client, `(async()=>{
+      const restored=[], errors=[], before=__bosunMv3Probe.listeners();
+      const createState=options=>BosunHelperNoteActionState.createNoteActionState(options);
+      const client=BosunHelperNoteLedger.createActionClient({getRuntime:()=>chrome.runtime,getChanges:()=>chrome.storage.onChanged,
+        getOrigin:()=>location.origin,createState,canRun:()=>true,restore:(raw,meta)=>restored.push({raw,...meta}),
+        reportDiagnostics:(...args)=>errors.push(args)});
+      try {
+        await client.start(); restored.length=0;
+        const stamp=Date.now(), proof={known:true,total:0,active:0,timesKnown:true,maxAll:null,maxActive:null};
+        const frame=JSON.stringify({version:1,origin:location.origin,requestStartedAt:stamp-2,observedAt:stamp-1,
+          conflicted:false,truncated:false,contexts:[['2020','synthetic.transport{}','absent',proof]]});
+        const published=await client.publishContext(frame), completedAt=Date.now();
+        const packet={version:1,source:'9'.repeat(32),sequence:1,type:'note',keys:['synthetic.transport{}'],startedAt:completedAt,completedAt};
+        const local=createState({origin:location.origin}); local.mergeContextLedger(frame); local.accept(packet);
+        const received=await client.receiveReceipt(JSON.stringify(packet),JSON.stringify(local.exportLedger()));
+        const own=restored.filter(item=>JSON.parse(item.raw).actions.some(row=>row[4]===packet.source));
+        return {published,received,own:own.length,live:own.every(item=>item.live),errors,
+          extraListeners:__bosunMv3Probe.listeners()-before};
+      } finally {client.stop();globalThis.__transportListenersAfter=__bosunMv3Probe.listeners()-before;}
+    })()`, resolverContext);
+    assert.equal(transport.published, true); assert.equal(transport.received, true);
+    assert.ok(transport.own > 0); assert.equal(transport.live, true); assert.equal(transport.extraListeners, 1);
+    assert.deepEqual(transport.errors, []);
+    assert.equal(await value(receiptResolver.client, '__transportListenersAfter', resolverContext), 0, 'Transport client leaked its subscription');
     assert.equal(receiptPage.alertsRequests + receiptResolver.alertsRequests, 0, 'Receipt persistence added API polling');
     assert.deepEqual(receiptResolver.errors, []); await closePage(receiptResolver);
     assert.deepEqual(workerErrors, []);
