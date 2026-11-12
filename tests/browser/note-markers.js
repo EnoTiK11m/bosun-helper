@@ -85,12 +85,38 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
       const contradictory = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
         grey: Boolean(child.querySelector('.bosun-has-note-icon')),
         note: hooks.alertNoteSnapshotForTest().getById('id:1').note };
+      data.Groups.Acknowledged = [];
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 51, requestStartedAt: beforeAction + 50 });
+      reactionRow.State.Actions = {};
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 54, requestStartedAt: beforeAction + 53 });
+      const uncertain = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
+        note: hooks.alertNoteSnapshotForTest().getById('id:1').note,
+        freshness: child.querySelector('.bosun-has-note-icon')?.dataset.noteFreshness };
+      reactionRow.State.Actions = [];
+      data.Groups.NeedAck = [{ Subject: 'synthetic markers', Children: [reactionRow] }];
+      hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 59, requestStartedAt: beforeAction + 58 });
+      const negativeAfterUncertainty = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel) };
+      const epochRow = { Subject: 'synthetic episode', AlertKey: 'synthetic.episode{}', State: { Id: 702,
+        AlertKey: 'synthetic.episode{}', CurrentStatus: 'warning', Actions: [{ Type: 'Note', Time: '2026-01-01T00:00:00Z' }] } };
+      model.Children = [epochRow]; child.querySelector('[ng-show="state.Id"]').textContent = '#702';
+      const applyEpoch = (offset, ack = false) => hooks.applyAlertsPayload({ Groups: {
+        NeedAck: ack ? [] : [model], Acknowledged: ack ? [{ Children: [epochRow] }] : []
+      } }, { source: 'follower', fetchedAt: beforeAction + offset, requestStartedAt: beforeAction + offset - 1 });
+      applyEpoch(70, true); applyEpoch(80);
+      const reopened = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel) };
+      epochRow.State.Actions.push({ Type: 'Note', Time: '2026-01-01T00:00:01Z' }); applyEpoch(90);
+      const reacted = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel) };
+      epochRow.State.CurrentStatus = 'critical'; applyEpoch(100);
+      const escalation = hooks.resolveChildState(child, panel);
+      model.Children.push({ AlertKey: 'synthetic.new{}', State: { Id: 703, AlertKey: 'synthetic.new{}', CurrentStatus: 'warning' } });
+      applyEpoch(110); const mixedNew = hooks.resolveGroupState(panel);
       const icons = doc.querySelectorAll('.bosun-unknown-note-icon, .fa-question-circle').length;
       const ack = doc.querySelector('[ts-ack-group="schedule.Groups.Acknowledged"]');
       const ackNotes = ack.querySelectorAll('.bosun-has-note-icon, .bosun-old-no-note-icon').length;
       return { unknownCollapsed, partialDom, absentExpanded, absentCollapsed, allNoted, allExpanded,
         rejectedModel, thrownModel, duplicate, unavailableConflict, unavailableFullDom, recovered, icons, ackNotes, requests,
-        pending, pendingRejected, negative, confirmed, contradictory,
+        pending, pendingRejected, negative, confirmed, contradictory, uncertain, negativeAfterUncertainty,
+        reopened, reacted, escalation, mixedNew,
         actionDiagnostics: { captured, accepted, parentClock: Date.now(), frameClock: win.Date.now(), beforeAction } };
     } finally { frame.remove(); }
   }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(contentSource)})`);
@@ -107,5 +133,10 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
   assert.deepEqual(result.negative, { child: 'warning', group: 'warning', grey: false });
   assert.deepEqual(result.confirmed, { child: 'note', group: 'note', pending: false });
   assert.deepEqual(result.contradictory, { child: 'warning', group: 'warning', grey: false, note: 'unknown' });
+  assert.deepEqual(result.uncertain, { child: 'note', group: 'note', note: 'unknown', freshness: 'unverified' });
+  assert.deepEqual(result.negativeAfterUncertainty, { child: 'warning', group: 'warning' });
+  assert.deepEqual(result.reopened, { child: 'warning', group: 'warning' });
+  assert.deepEqual(result.reacted, { child: 'note', group: 'note' });
+  assert.equal(result.escalation, 'note'); assert.equal(result.mixedNew, 'warning');
   console.log('Note marker groups passed (48 shuffled identities, partial/collapsed DOM, unknown/absent/all Note, rejected model and Ack cleanup).');
 };

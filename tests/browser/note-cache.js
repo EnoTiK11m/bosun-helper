@@ -135,6 +135,8 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
   assert.equal(result.afterFailure.notice, '');
   assert.ok(result.afterFailure.dataStatus.includes('ошибка'), 'Failed refresh must not leave a hidden all-processed notice');
   assert.ok(result.afterFailure.provisional > 0, 'Previous Note facts must be visibly unverified after a read error');
+  assert.equal(result.afterFailure.note, result.beforeFailure.note, 'Read error must preserve confirmed grey Note icons');
+  assert.equal(result.afterFailure.warning, 0, 'Read error must not invent alerts without Note');
   assert.equal(result.recoveredFailure.notice, 'Новые алерты: Warn: 1');
   assert.equal(result.lateResponseIgnored, true); assert.equal(result.oldGenerationIgnored, true);
   assert.equal(result.resumedLedger.warning, 2); assert.ok(result.resumedLedger.dataStatus.includes('состояние не проверено'));

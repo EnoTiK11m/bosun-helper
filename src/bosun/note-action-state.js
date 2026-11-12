@@ -55,13 +55,27 @@
         !Number.isFinite(receipt.completedAt) || receipt.startedAt < 0 || receipt.completedAt < receipt.startedAt ||
         !Number.isFinite(current) || current < receipt.completedAt || current - receipt.completedAt > 30000 ||
         !Array.isArray(receipt.keys) || !receipt.keys.length || receipt.keys.length > limit || new Set(receipt.keys).size !== receipt.keys.length) return 0;
-      let accepted = 0;
+      let accepted = 0, causalChanged = false;
       for (const key of receipt.keys) {
         if (typeof key !== 'string') continue;
         const context = contexts.get(key);
         if (!context || context.observedAt > receipt.startedAt || current - context.observedAt > contextTtlMs) continue;
         const name = pair(context.id, key), previous = actions.get(name);
-        if (previous && (previous.source === receipt.source ? previous.sequence >= receipt.sequence : previous.startedAt >= receipt.startedAt)) continue;
+        if (previous && (previous.source === receipt.source ? previous.sequence >= receipt.sequence : previous.startedAt >= receipt.startedAt)) {
+          if (!previous.nativeProof || previous.source === receipt.source && previous.sequence === receipt.sequence ||
+            receipt.completedAt <= (previous.floor ?? -1)) continue;
+          // Поздний ответ старой операции не заменяет новую, но может опровергнуть её baseline/read.
+          previous.floor = receipt.completedAt;
+          if (previous.lastReadStart > previous.completedAt) {
+            if (previous.type === 'note') {
+              const found = previous.lastReadStart <= previous.floor ? null : isNewNote(validBaseline(previous) ? previous.history : null, previous.lastHistory);
+              previous.status = found === null ? 'unverified' : found ? 'confirmed' : 'absent';
+              previous.note = found === null ? 'unknown' : found ? 'present' : 'absent';
+              previous.hasUserComment = found === true && previous.hasUserComment;
+            } else if (previous.lastReadStart <= previous.floor) previous.status = 'unverified';
+          }
+          causalChanged = true; continue;
+        }
         if (!previous && actions.size >= limit) continue;
         // Session-кеш доступен странице: его history не доказывает состояние до native POST.
         const floor = previous ? Math.max(previous.floor ?? -1, previous.completedAt) : -1;
@@ -72,14 +86,14 @@
         const baselineAt = useContext ? context.observedAt : priorRead ? previous.lastReadEnd : null;
         const baselineStart = useContext ? context.requestStartedAt : priorRead ? previous.lastReadStart : null;
         if (currentContext && priorRead && context.observedAt === previous.lastReadEnd && !sameHistory(context.history, previous.lastHistory)) history = null;
-        actions.set(name, { ...context, history, type: receipt.type, source: receipt.source, sequence: receipt.sequence,
+        actions.set(name, { ...context, history: history ?? null, type: receipt.type, source: receipt.source, sequence: receipt.sequence,
           startedAt: receipt.startedAt, completedAt: receipt.completedAt, status: 'pending', restored: false,
           nativeProof: true, baselineAt, baselineStart, floor,
-          note: context.note === 'absent' ? 'absent' : 'unknown', lastRead: null, lastReadStart: -1, lastReadEnd: -1, hasUserComment: false });
+          note: context.note === 'absent' ? 'absent' : 'unknown', lastRead: null, lastReadStart: -1, lastReadEnd: -1, lastHistory: null, hasUserComment: false });
         byId.set(context.id, actions.get(name));
         accepted++;
       }
-      if (accepted) revision++;
+      if (accepted || causalChanged) revision++;
       return accepted;
     }
 
@@ -105,7 +119,7 @@
       const start = metadata.requestStartedAt, end = metadata.observedAt;
       if (metadata.sourceComplete === true && Number.isFinite(start) && Number.isFinite(end) &&
         start > Math.max(action.completedAt, action.floor ?? -1) && start <= end &&
-        (start > action.lastReadStart || start === action.lastReadStart && end > action.lastReadEnd) &&
+        (start > action.lastReadStart || start === action.lastReadStart && (end > action.lastReadEnd || action.restored && end === action.lastReadEnd)) &&
         (metadata.sourceVersion === undefined || action.lastRead !== metadata.sourceVersion)) {
         const previousStatus = action.status, previousNote = action.note, previousUser = action.hasUserComment, previousHistory = action.lastHistory;
         if (action.type === 'ack') {
@@ -308,7 +322,7 @@
             !['pending', 'confirmed', 'absent', 'unverified'].includes(status) || !['present', 'absent', 'unknown'].includes(note) ||
             typeof hasUserComment !== 'boolean' || hasUserComment && note !== 'present' || !validProof(history) || !validProof(lastHistory) ||
             (!noRead && (!time(lastReadStart) || !time(lastReadEnd) || lastReadStart <= completedAt || lastReadStart > lastReadEnd || lastReadEnd > value.savedAt)) ||
-            (status === 'pending' ? !noRead : noRead) ||
+            (status === 'pending' ? !noRead || lastHistory !== null : noRead) ||
             type === 'note' && (status === 'confirmed' ? note !== 'present' : status === 'absent' ? note !== 'absent' :
               status === 'unverified' ? note !== 'unknown' : note === 'present')) return false;
           actionNames.add(name);

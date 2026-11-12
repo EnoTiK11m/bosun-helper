@@ -27,7 +27,12 @@
       buildChildMarkerKeyFromData,
       buildGroupMarkerKeyFromData,
       hasStrongChildMarkerIdentityFromData,
-      ...(alertNoteStateApi || requireNoteState ? { getNoteEvidence: (child, _group, section) => noteSnapshot?.get(child, section) || { note: 'unknown' } } : {}),
+      ...(alertNoteStateApi || requireNoteState ? { getNoteEvidence: (child, _group, section) => {
+        const record = noteSnapshot?.get(child, section);
+        // Индексы обслуживают отображение; SLA продолжает читать исходный note из общего view.
+        return record?.displayNote === 'present' && record.note === 'unknown'
+          ? { ...record, note: 'present' } : record || { note: 'unknown' };
+      } } : {}),
       classifyPriorityChild: (child, group) => priorityApi?.classify?.({
         identity: 'resolved',
         alertName: priorityApi.getRuleAlertName(child),

@@ -205,6 +205,18 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
     'A response completed after the second POST began became its pre-action baseline');
 }
 {
+  const h = create(); h.capture(); h.owner.accept(h.receipt({ sequence: 2, startedAt: 220, completedAt: 250 }));
+  assert.equal(h.describe(row([note()])).status, 'confirmed');
+  const before = h.owner.getCacheRevision();
+  assert.equal(h.owner.accept(h.receipt({ sequence: 1, startedAt: 200, completedAt: 290 })), 0,
+    'A late older native receipt was counted as the new action');
+  assert.ok(h.owner.getCacheRevision() > before, 'A late older native receipt did not update the causal floor');
+  assert.equal(h.owner.status('1', row().AlertKey).status, 'unverified', 'Late native completion preserved a premature confirmation');
+  assert.equal(h.owner.exportLedger().actions[0][5], 2, 'Late native completion replaced the newer action');
+  assert.equal(h.owner.accept(h.receipt({ sequence: 1, startedAt: 200, completedAt: 290 })), 0, 'Old native completion was not idempotent');
+  assert.equal(h.describe(row(), { sourceVersion: 2, requestStartedAt: 291, observedAt: 300 }).status, 'absent');
+}
+{
   const h = create(); h.capture(); h.owner.accept(h.receipt()); h.clock(400);
   h.describe(row([note()]), { requestStartedAt: 260, observedAt: 280 });
   const beforeSecond = row([note(), note('2026-01-01T00:00:01Z')]);
@@ -321,6 +333,10 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
 {
   const h = create(); h.capture(); h.owner.accept(h.receipt());
   const ledger = h.owner.exportLedger(), raw = JSON.stringify(ledger);
+  const nativeRevision = h.owner.getCacheRevision();
+  assert.equal(h.owner.mergeLedger(raw, { live: true }), false, 'Worker echo changed its own native pending fence');
+  assert.equal(h.owner.getCacheRevision(), nativeRevision);
+  assert.equal(h.owner.status('1', row().AlertKey).status, 'pending');
   for (const live of ['true', 1, {}, null]) assert.equal(create().owner.mergeLedger(raw, { live }), false,
     'A non-boolean live flag authenticated cached provisional UI');
   assert.equal(ledger.version, 2); assert.equal(ledger.actions[0].length, 18); assert.equal(ledger.contexts.length, 0);
@@ -331,6 +347,9 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   const restored = create(); assert.equal(restored.owner.mergeLedger(raw), true);
   assert.equal(restored.owner.status('1', row().AlertKey).status, 'unverified'); assert.equal(restored.owner.hasPending('1'), false);
   assert.equal(restored.describe(row([note()])).status, 'confirmed', 'Trusted baseline could not revalidate a restored native receipt');
+  const equalRead = create(); equalRead.owner.mergeLedger(JSON.stringify(restored.owner.exportLedger()));
+  assert.equal(equalRead.describe(row([note()])).status, 'confirmed',
+    'A current full response matching the persisted read window could not revalidate a trusted fence');
   const times = [300, 270];
   const rollback = create(row(), { now: () => times.shift() ?? 270 });
   assert.equal(rollback.owner.mergeLedger(JSON.stringify(restored.owner.exportLedger()), { live: true }), false,

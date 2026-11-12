@@ -1,4 +1,4 @@
-importScripts('../../config.js', '../bosun/alert-note-state.js', '../bosun/snapshot-state.js',
+importScripts('../../config.js', '../bosun/note-action-state.js', '../bosun/alert-note-state.js', '../bosun/snapshot-state.js',
   '../bosun/alert-marker-cache.js', '../shared/note-ledger.js');
 
 (() => {
@@ -31,8 +31,11 @@ importScripts('../../config.js', '../bosun/alert-note-state.js', '../bosun/snaps
   }
   const store = api.createStore({ read: async key => (await call('get', [key]))[key],
     write: (key, value) => call('set', { [key]: value }), validate });
+  const actionStore = api.createActionStore({ read: async key => (await call('get', [key]))[key],
+    write: (key, value) => call('set', { [key]: value }),
+    createState: options => BosunHelperNoteActionState.createNoteActionState(options) });
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (message?.protocol !== api.PROTOCOL) return;
+    if (![api.PROTOCOL, api.ACTION_PROTOCOL].includes(message?.protocol)) return;
     // Вкладка могла закрыться до ответа; это не отменяет уже завершённую запись.
     const respond = value => { try { reply(value); } catch (_) {} };
     let origin;
@@ -44,8 +47,11 @@ importScripts('../../config.js', '../bosun/alert-note-state.js', '../bosun/snaps
         !['read', 'write'].includes(message.operation) ||
         (message.operation === 'write' && typeof message.raw !== 'string')) throw Error('sender');
       origin = url.origin;
+      if (message.protocol === api.ACTION_PROTOCOL && Object.keys(message).some(key =>
+        !(message.operation === 'write' ? ['protocol', 'operation', 'raw'] : ['protocol', 'operation']).includes(key))) throw Error('sender');
     } catch (_) { respond({ ok: false, reason: 'sender' }); return; }
-    void store.request(origin, message.operation === 'write' ? message.raw : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
+    const selected = message.protocol === api.ACTION_PROTOCOL ? actionStore : store;
+    void selected.request(origin, message.operation === 'write' ? message.raw : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
     return true;
   });
 })();

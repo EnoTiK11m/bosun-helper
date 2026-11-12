@@ -22,7 +22,8 @@
   }
 
   function createAlertNoteState({ readEvidence, normalizeChildren, getChildStableKey, getGroupStableKey,
-    getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {}, actionState = null }) {
+    getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {}, actionState = null,
+    getIdentity = () => null, readHistory = () => null }) {
     let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
     let readErrorAt = null;
     const unknown = Object.freeze({ note: 'unknown', hasUserComment: false, reason: 'missing-evidence' });
@@ -85,7 +86,7 @@
       for (const section of ['NeedAck', 'Acknowledged']) for (const [identity, members] of candidates[section]) {
         const first = members[0], ambiguous = members.length !== 1;
         const evidence = ambiguous ? { ...unknown, reason: 'ambiguous-identity' }
-          : first.evidence.omittedActions && !responseComplete ? { ...unknown, reason: 'partial-response' } : first.evidence;
+          : first.evidence.note === 'absent' && !responseComplete ? { ...unknown, reason: 'partial-response' } : first.evidence;
         const historicalNote = ['present', 'absent'].includes(evidence.note) ? evidence.note : 'unknown';
         let reaction = null;
         if (!ambiguous && actionState) {
@@ -95,15 +96,48 @@
             requestStartedAt, observedAt, sourceVersion: metadata.sourceVersion
           }); } catch (_) { failed('action'); reaction = { type: 'note', status: 'pending', note: 'unknown' }; }
         }
-        const note = reaction?.type === 'note' ? reaction.note : historicalNote;
+        let note = reaction?.type === 'note' ? reaction.note : historicalNote;
+        const prior = previous?.getById(identity, section);
+        let exactIdentity = null;
+        try { exactIdentity = !ambiguous && !candidates[section === 'NeedAck' ? 'Acknowledged' : 'NeedAck'].has(identity) && getIdentity(first.entity); }
+        catch (_) { failed('identity'); }
+        const alertKey = exactIdentity?.key;
+        const sameAlert = Boolean(alertKey && prior?.alertKey === alertKey);
+        const acknowledged = section === 'NeedAck' && !prior ? previous?.getById(identity, 'Acknowledged') : null;
+        let requiresReaction = sameAlert && prior.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
+        let epochHistory = requiresReaction ? sameAlert ? prior.epochHistory : acknowledged?.actionHistory : null;
+        let actionHistory = null;
+        if (alertKey && (section === 'Acknowledged' || requiresReaction)) {
+          try { actionHistory = readHistory(first.entity, { completeResponse: responseComplete && metadata.completeResponse === true }); }
+          catch (_) { failed('history'); }
+        }
+        if (requiresReaction) {
+          // Старый Note не закрывает новый эпизод NeedAck; требуется доказуемо более новый активный Note.
+          const before = epochHistory, after = actionHistory;
+          const a = after?.maxActive, b = before?.maxAll;
+          const newNote = before?.known && after?.known && after.active > 0 &&
+            (before.total === 0 || before.timesKnown && after.timesKnown && a && b &&
+              (a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2])));
+          if (newNote) { requiresReaction = false; epochHistory = null; note = 'present'; }
+          else note = after?.known && before?.known && (after.active === 0 || after.timesKnown && before.timesKnown &&
+            JSON.stringify(after) === JSON.stringify(before)) ? 'absent' : 'unknown';
+        }
+        if (section === 'Acknowledged' && !actionHistory?.known && sameAlert) actionHistory = prior.actionHistory;
+        if (section !== 'Acknowledged') actionHistory = null;
         const severity = ['warning', 'critical', 'normal'].includes(first.severity) ? first.severity : 'unknown';
         const hasUserComment = note === 'present' && (reaction?.type === 'note' ? reaction.hasUserComment === true : evidence.hasUserComment === true);
         const reason = note === 'unknown' ? reaction?.reason || evidence.reason || 'missing-evidence' : '';
-        const prior = previous?.getById(identity, section);
+        // Неизвестность не отменяет подтверждённый факт, но не становится подтверждением для SLA.
+        const displayNote = note === 'unknown' && !requiresReaction && sameAlert &&
+          (prior.note === 'present' || prior.displayNote === 'present') ? 'present' : note;
         const record = prior && prior.note === note && prior.severity === severity &&
+          prior.alertKey === alertKey && prior.displayNote === displayNote &&
+          prior.requiresReaction === requiresReaction && JSON.stringify(prior.epochHistory) === JSON.stringify(epochHistory) &&
+          JSON.stringify(prior.actionHistory) === JSON.stringify(actionHistory) &&
           prior.hasUserComment === hasUserComment && prior.reason === reason && prior.section === first.section &&
           (!actionState || (prior.historicalNote ?? prior.note) === historicalNote && prior.reactionStatus === reaction?.status && prior.reactionType === reaction?.type)
-          ? prior : Object.freeze({ identity, section: first.section, note, severity, hasUserComment, reason, revision: ++revision,
+          ? prior : Object.freeze({ identity, section: first.section, note, displayNote, alertKey, requiresReaction, epochHistory,
+            actionHistory, severity, hasUserComment, reason, revision: ++revision,
             ...(reaction ? { historicalNote, reactionStatus: reaction.status, reactionType: reaction.type } : {}) });
         records[section].set(identity, record);
         for (const member of members) byEntity[section].set(member.entity, record);

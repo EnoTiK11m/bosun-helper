@@ -48,7 +48,9 @@ async function waitFor(test, label, timeoutMs = 8000) {
   throw Error('Synthetic MV3 timeout: ' + label);
 }
 async function value(client, expression, contextId) {
-  const response = await client.send('Runtime.evaluate', { expression, contextId, awaitPromise: true, returnByValue: true });
+  let response;
+  try { response = await client.send('Runtime.evaluate', { expression, contextId, awaitPromise: true, returnByValue: true }); }
+  catch (error) { throw Error(`Synthetic MV3 evaluation context ${contextId}: ${expression.slice(0, 100)}`, { cause: error }); }
   assert.ok(!response.exceptionDetails, 'Synthetic MV3 evaluation failed');
   return response.result?.value;
 }
@@ -74,6 +76,15 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
         const operation = (async () => {
           const address = new URL(event.request.url);
           assert.ok([CONFIG.bosunHosts[0], CONFIG.grafanaHost].includes(address.hostname));
+          if (event.request.method === 'POST' && fixtureOptions.nativeActions === true) {
+            assert.equal(address.pathname, '/api/action');
+            page.nativePosts = (page.nativePosts || 0) + 1;
+            const requestedDelay = Number(Object.entries(event.request.headers).find(([key]) => key.toLowerCase() === 'x-synthetic-delay')?.[1] || 60);
+            assert.ok([60, 220].includes(requestedDelay)); await delay(requestedDelay);
+            await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from('{}').toString('base64') });
+            return;
+          }
           assert.equal(event.request.method, 'GET', 'Fixture must not perform server-side actions');
           const api = address.pathname.startsWith('/api/');
           const alerts = address.pathname === '/api/alerts';
@@ -89,7 +100,9 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
             page.alertsReceivedAt = Date.now();
           }
           const body = api ? JSON.stringify(alerts && fixtureOptions.payload || { Groups: { NeedAck: [], Acknowledged: [] } })
-            : address.hostname === CONFIG.grafanaHost ? GRAFANA_HTML : BOSUN_HTML;
+            : address.hostname === CONFIG.grafanaHost ? GRAFANA_HTML : BOSUN_HTML + (fixtureOptions.nativeActions === true ?
+              '<script>document.getElementById("fixture-group").insertAdjacentHTML("beforeend",' +
+              JSON.stringify('<div class="panel-body"><div class="panel" ng-repeat="child in group.Children" id="native-child"><div class="panel-heading"><h4 class="panel-title"><span ng-show="state.Id">#123</span><span ng-bind="child.Subject || child.AlertKey">synthetic child</span></h4></div></div></div>') + ');</script>' : '');
           await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
             responseHeaders: [{ name: 'Content-Type', value: api ? 'application/json' : 'text/html; charset=utf-8' }],
             body: Buffer.from(body).toString('base64') });
@@ -377,9 +390,93 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     markerRows[47].State.Actions = [{ Type: 'Note' }];
     await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker"))'), '48-child native all-Note group', 20000);
     delete markerRows[47].State.Actions;
-    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'), '48-child native unknown group', 20000);
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("данные неполные")'), '48-child native retained Note with unknown freshness', 20000);
+    markerRows[47].State.Actions = [{ Type: 'Note' }];
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker:not([data-note-freshness])"))'), '48-child recovered Note before failed read', 20000);
+    markers.failAlerts = true;
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("ошибка обновления")'), 'native failed read must retain confirmed Note', 20000);
+    assert.equal(await value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'), false);
+    markerRows[47].State.Actions = []; markers.failAlerts = false;
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker:not([data-note-freshness])"))'), '48-child successful negative response must restore warning', 20000);
     assert.equal(await value(markers.client, 'document.querySelectorAll(".bosun-unknown-note-icon").length'), 0);
     assert.deepEqual(markers.errors, []); await closePage(markers);
+    await value(ledgerStorage.client, `chrome.storage.local.remove(${JSON.stringify([leaseKey, 'bosunNoteActionsV1'])}).then(()=>true)`);
+    const actionRow = { AlertKey: 'synthetic.alert{site=example}',
+      State: { Id: 123, AlertKey: 'synthetic.alert{site=example}', CurrentStatus: 'Warning', Actions: [] } };
+    const actionPayload = { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: [actionRow] }], Acknowledged: [] } };
+    const actionOptions = { nativeActions: true, payload: actionPayload };
+    const actor = await createPage(`https://${CONFIG.bosunHosts[0]}/?action-actor=1`, true, actionOptions);
+    const peer = await createPage(`https://${CONFIG.bosunHosts[0]}/?action-peer=1`, true, actionOptions);
+    await isolated(actor, ledgerId); await isolated(peer, ledgerId);
+    for (const tab of [actor, peer]) await waitFor(() => value(tab.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon:not([data-note-freshness])"))'),
+      'native action baseline before SPA route');
+    await value(actor.client, `history.pushState({},'', '/action?type=Note');document.body.appendChild(document.createElement('div'));true`);
+    await waitFor(() => value(actor.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")?.contexts?.length>0'), 'production context capture on action route');
+    await value(actor.client, `(() => {const button=document.createElement('button');button.id='native-send';button.textContent='Send synthetic Note';
+      button.style.cssText='position:fixed;left:10px;top:10px;width:160px;height:40px;z-index:2147483647';
+      button.onclick=()=>{const request=new XMLHttpRequest();request.open('POST','/api/action',true);request.setRequestHeader('Content-Type','application/json');
+        request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic note'}));};document.body.appendChild(button);return true;})()`);
+    await actor.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await actor.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await waitFor(() => value(peer.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon[data-note-reaction=pending]"))'),
+      'a production native POST must reach the other tab through the worker');
+    assert.equal(actor.nativePosts, 1, 'Native action was resent');
+    const actionStatus = async () => value(ledgerStorage.client,
+      'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1?.entries?.[0]?.raw&&JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0][8])');
+    await closePage(actor);
+    await peer.client.send('Page.bringToFront');
+    await waitFor(async () => await actionStatus() === 'absent', 'normal API read must reject a missing persisted Note', 20000);
+    assert.ok(await value(peer.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon"))'));
+    actionRow.State.Actions = [{ Type: 'Note', Time: '2026-01-01T00:00:00Z', User: 'synthetic-user', Message: 'synthetic note' }];
+    await waitFor(async () => await actionStatus() === 'confirmed' && await value(peer.client,
+      'Boolean(document.querySelector("#native-child .bosun-has-note-icon:not([data-note-reaction=pending])"))'),
+      'normal API read must confirm a new Note and persist the new watermark', 20000);
+    assert.deepEqual(actor.errors, []); assert.deepEqual(peer.errors, []); await closePage(peer);
+    const actionWorker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'action worker before restart');
+    await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: actionWorker.versionId });
+    await waitFor(async () => versions.get(actionWorker.versionId)?.runningStatus === 'stopped', 'stopped action worker');
+    const cold = await createPage(`https://${CONFIG.bosunHosts[0]}/?action-cold=1`, true, { ...actionOptions, delayMs: 4050 });
+    const coldContext = await isolated(cold, ledgerId);
+    await waitFor(() => value(cold.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
+      'cold action ledger must not authenticate a cached Note before a real response');
+    assert.equal(cold.alertsReceivedAt, null);
+    await waitFor(() => value(cold.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon:not([data-note-reaction=pending])"))'),
+      'a fresh response must use the trusted restored baseline without another poll', 10000);
+    const coldDocument = await value(cold.client, '__bosunMv3Probe.id', coldContext), coldListeners = await value(cold.client, '__bosunMv3Probe.listeners()', coldContext);
+    const coldHistory = await cold.client.send('Page.getNavigationHistory'), coldEntry = coldHistory.entries[coldHistory.currentIndex];
+    const away = cold.client.once('Page.loadEventFired');
+    await cold.client.send('Page.navigate', { url: `https://${CONFIG.bosunHosts[0]}/away-action-ledger` }); await away;
+    await cold.client.send('Page.navigateToHistoryEntry', { entryId: coldEntry.id });
+    await waitFor(() => value(cold.client, 'location.pathname==="/"'), 'action ledger BFCache location');
+    const backContext = await isolated(cold, ledgerId);
+    assert.equal(await value(cold.client, '__bosunMv3Probe.id', backContext), coldDocument);
+    await waitFor(async () => await value(cold.client, '__bosunMv3Probe.listeners()', backContext) === coldListeners, 'action ledger listener cleanup/resume');
+    await value(cold.client, `history.pushState({},'', '/action?type=Note');document.body.appendChild(document.createElement('div'));true`);
+    await waitFor(() => value(cold.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")?.contexts?.length>0'), 'post-BFCache native context');
+    await value(cold.client, `(() => {globalThis.__nativeRequests=[];globalThis.__nativeCompleted=[];
+      const button=document.createElement('button');button.id='native-two';button.textContent='Send concurrent synthetic Notes';
+      button.style.cssText='position:fixed;left:10px;top:10px;width:180px;height:40px;z-index:2147483647';
+      button.onclick=()=>{for(const ms of [220,60]){const request=new XMLHttpRequest();request.open('POST','/api/action',true);
+        __nativeRequests.push(request);request.onloadend=event=>{if(event.isTrusted)__nativeCompleted.push([ms,request.status]);};
+        request.setRequestHeader('X-Synthetic-Delay',String(ms));request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic concurrent note'}));}};
+      document.body.appendChild(button);return true;})()`);
+    await cold.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await cold.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await waitFor(() => value(cold.client, '__nativeCompleted.length===2'), 'both app-owned native XHR completions');
+    assert.deepEqual(await value(cold.client, '__nativeCompleted.map(row=>row[1])'), [200, 200]);
+    try {
+      await waitFor(() => value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>{const row=JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0];return row[5]===2&&row[17]>row[7];})'),
+        'late earlier native completion must raise the newest fence floor');
+    } catch (error) {
+      const state = await value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>{const row=JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0];return {sequence:row[5],completed:row[7],floor:row[17],status:row[8]};})');
+      throw Error(error.message + JSON.stringify({ posts: cold.nativePosts || 0, state, completed: await value(cold.client, '__nativeCompleted') }));
+    }
+    assert.equal(cold.nativePosts, 2, 'Concurrent native actions were resent');
+    await value(cold.client, `history.pushState({},'', '/');document.body.appendChild(document.createElement('div'));true`);
+    await cold.client.send('Page.bringToFront');
+    await waitFor(async () => await actionStatus() === 'unverified' && await value(cold.client,
+      'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon"))'), 'old Note must not confirm overlapping native writes', 20000);
+    assert.deepEqual(cold.errors, []); await closePage(cold);
     assert.deepEqual(workerErrors, []);
     await closePage(ledgerStorage);
     await browser.send('Extensions.uninstall', { id: ledgerId }); installed.delete(ledgerId);

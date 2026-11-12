@@ -57,7 +57,7 @@ const IDENTITY = Object.freeze([
   Object.freeze(['src/bosun/note-action-observer.js', 'ISOLATED'])
 ]);
 const LEDGER_WORKER = 'src/background/note-ledger-worker.js';
-const LEDGER_IMPORTS = Object.freeze(['config.js', 'src/bosun/alert-note-state.js', 'src/bosun/snapshot-state.js',
+const LEDGER_IMPORTS = Object.freeze(['config.js', 'src/bosun/note-action-state.js', 'src/bosun/alert-note-state.js', 'src/bosun/snapshot-state.js',
   'src/bosun/alert-marker-cache.js', 'src/shared/note-ledger.js']);
 function validateLedgerWorker(source) {
   const matches = [...source.matchAll(/\bimportScripts\(([^)]*)\)/g)];

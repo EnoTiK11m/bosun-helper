@@ -65,6 +65,43 @@ function testOmittedActions() {
 }
 testOmittedActions();
 {
+  const make = () => context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+    getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory,
+    normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
+    getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
+    getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => 1000 });
+  const row = (actions, key = 'synthetic.continuity{}') => { const x = child(501, actions); x.AlertKey = key; x.State.AlertKey = key; return x; };
+  const note = { Type: 'Note', Time: '2026-01-01T00:00:00Z' };
+  const owner = make();
+  owner.update(payload([row([note])]), { completeResponse: true });
+  const uncertain = owner.update(payload([row({})]), { completeResponse: true });
+  assert.equal(uncertain.getById('id:501').note, 'unknown');
+  assert.equal(uncertain.getById('id:501').displayNote, 'present', 'Temporary uncertainty must preserve a confirmed icon for the exact same alert');
+  assert.equal(uncertain.complete, false); assert.equal(uncertain.total, 0);
+  const repeated = owner.update(payload([row({})]), { completeResponse: true });
+  assert.equal(repeated.getById('id:501').displayNote, 'present');
+  owner.markReadError(); assert.equal(owner.getReadStatus(), 'error');
+  const partial = payload([row([])]); partial.Groups.Acknowledged = {};
+  const partialView = owner.update(partial, { completeResponse: true });
+  assert.equal(partialView.getById('id:501').note, 'unknown');
+  assert.equal(partialView.getById('id:501').displayNote, 'present');
+  assert.equal(owner.update(payload([row([])]), { completeResponse: true }).getById('id:501').note, 'absent');
+  owner.update(payload([row([note])]), { completeResponse: true });
+  assert.notEqual(owner.update(payload([row({}, 'synthetic.changed{}')]), { completeResponse: true }).getById('id:501').displayNote, 'present');
+  owner.update(payload([row([note])]), { completeResponse: true });
+  assert.notEqual(owner.update(payload([row({}), row({})]), { completeResponse: true }).getById('id:501').displayNote, 'present');
+  const epoch = make(), acknowledged = { Groups: { NeedAck: [], Acknowledged: [{ Children: [row([note])] }] } };
+  epoch.update(acknowledged, { completeResponse: true });
+  const reopened = epoch.update(payload([row([note])]), { completeResponse: true });
+  assert.equal(reopened.getById('id:501').note, 'absent', 'Acknowledged to NeedAck must require a new reaction even with unchanged State.Id');
+  assert.equal(epoch.update(payload([row([note])]), { completeResponse: true }).total, 1);
+  assert.equal(epoch.update(payload([row([note, { Type: 'Note', Time: '2026-01-01T00:00:01Z' }])]), { completeResponse: true }).getById('id:501').note, 'present');
+  const changed = row([note]); changed.State.CurrentStatus = 'critical';
+  const uninterrupted = make(); uninterrupted.update(payload([row([note])]), { completeResponse: true });
+  assert.equal(uninterrupted.update(payload([changed]), { completeResponse: true }).getById('id:501').note, 'present');
+  console.log('Note continuity passed (uncertainty, exact identity, negative proof, duplicates and reopened reaction).');
+}
+{
   const owner = context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
     normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
     getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
