@@ -139,6 +139,41 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     assert.deepEqual(await alive(), [false, false, false, false, true].map(value => ({ payload: value, child: value })));
     await evaluate(client, '__noteGcFrame.contentWindow.__noteGc.owner.clear()'); await collect();
     assert.deepEqual(await alive(), Array(5).fill({ payload: false, child: false }), 'Old views must not retain raw payloads after cleanup');
+    await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
+      const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+      const owner = BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,
+        getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, normalizeChildren: value => value || [],
+        getChildStableKey: row => 'id:' + row.State.Id, getGroupStableKey: row => 'id:' + row.State.Id,
+        getSeverity: () => 'warning', getGroupSeverity: () => 'warning' });
+      function capture() {
+        const row = { AlertKey: 'synthetic.route-gc{}', State: { Id: 1, AlertKey: 'synthetic.route-gc{}', CurrentStatus: 'Warning',
+          Actions: [{ Type: 'Note', Time: '2026-01-01T00:00:00Z', User: 'synthetic', Message: 'synthetic private text' }] } };
+        owner.update({ Groups: { NeedAck: [], Acknowledged: [{ Children: [row] }] } }, { completeResponse: true });
+        const body = { Groups: { NeedAck: [{ Children: [row] }], Acknowledged: [] } };
+        const view = owner.update(body, { completeResponse: true });
+        if (!view.getById('id:1').requiresReaction) throw Error('Missing route GC epoch');
+        globalThis.__routeGc = { owner, refs: [new WeakRef(body), new WeakRef(row), new WeakRef(row.State.Actions), new WeakRef(row.State.Actions[0])],
+          view: new WeakRef(view), record: new WeakRef(view.getById('id:1')), pin: row.State.Actions[0] };
+        owner.clear({ preserveActionContext: true });
+      }
+      capture();
+    }).toString())} + ')()')`);
+    const routeAlive = () => evaluate(client, '__noteGcFrame.contentWindow.__routeGc.refs.map(ref=>Boolean(ref.deref()))');
+    await collect(); assert.deepEqual(await routeAlive(), [false, false, false, true], 'Route checkpoint retained an API payload or raw Note history');
+    assert.equal(await evaluate(client, 'Boolean(__noteGcFrame.contentWindow.__routeGc.view.deref())'), true);
+    await evaluate(client, '__noteGcFrame.contentWindow.__routeGc.pin=null;void 0'); await collect();
+    assert.deepEqual(await routeAlive(), [false, false, false, false]);
+    await evaluate(client, `(()=>{const owner=__noteGcFrame.contentWindow.__routeGc.owner;
+      const row={AlertKey:'synthetic.route-gc{}',State:{Id:1,AlertKey:'synthetic.route-gc{}',CurrentStatus:'Warning',
+        Actions:[{Type:'Note',Time:'2026-01-01T00:00:00Z'}]}};
+      const view=owner.update({Groups:{NeedAck:[{Children:[row]}],Acknowledged:[]}},{completeResponse:true});
+      if(!view.getById('id:1').requiresReaction)throw Error('Route GC update lost epoch');return true;})()`);
+    await collect();
+    assert.equal(await evaluate(client, 'Boolean(__noteGcFrame.contentWindow.__routeGc.view.deref())'), false,
+      'A newer complete view retained the old checkpoint generation');
+    await evaluate(client, '__noteGcFrame.contentWindow.__routeGc.owner.clear();void 0'); await collect();
+    assert.equal(await evaluate(client, 'Boolean(__noteGcFrame.contentWindow.__routeGc.record.deref())'), false,
+      'Final cleanup retained the scalar checkpoint record');
     await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((async function () {
       const api = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 }), refs = [];
       let sequence = 0;

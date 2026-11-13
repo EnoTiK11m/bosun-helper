@@ -30,6 +30,7 @@
     getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {}, actionState = null,
     getIdentity = () => null, readHistory = () => null }) {
     let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
+    let continuityView = null;
     let readErrorAt = null;
     const unknown = Object.freeze({ note: 'unknown', hasUserComment: false, reason: 'missing-evidence' });
     const isCurrent = value => value === generation;
@@ -108,9 +109,16 @@
         catch (_) { failed('identity'); }
         const alertKey = exactIdentity?.key;
         const sameAlert = Boolean(alertKey && prior?.alertKey === alertKey);
-        const acknowledged = section === 'NeedAck' && !prior ? previous?.getById(identity, 'Acknowledged') : null;
-        let requiresReaction = sameAlert && prior.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
-        let epochHistory = requiresReaction ? sameAlert ? prior.epochHistory : acknowledged?.actionHistory : null;
+        const retained = continuityView !== previous ? continuityView?.getById(identity, section) : null;
+        const epochPrior = sameAlert ? prior : alertKey && retained?.alertKey === alertKey ? retained : null;
+        let acknowledged = section === 'NeedAck' && !epochPrior
+          ? previous?.getById(identity, 'Acknowledged') || (continuityView !== previous ? continuityView?.getById(identity, 'Acknowledged') : null) : null;
+        if (continuityView !== previous && section === 'NeedAck' && !epochPrior && alertKey && acknowledged?.alertKey !== alertKey) {
+          const retained = continuityView?.getById(identity, 'Acknowledged');
+          if (retained?.alertKey === alertKey) acknowledged = retained;
+        }
+        let requiresReaction = epochPrior?.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
+        let epochHistory = requiresReaction ? epochPrior ? epochPrior.epochHistory : acknowledged?.actionHistory : null;
         let actionHistory = null;
         if (alertKey && (section === 'Acknowledged' || requiresReaction)) {
           try { actionHistory = readHistory(first.entity, { completeResponse: responseComplete && metadata.completeResponse === true }); }
@@ -127,7 +135,7 @@
           else note = after?.known && before?.known && (after.active === 0 || after.timesKnown && before.timesKnown &&
             sameHistory(after, before)) ? 'absent' : 'unknown';
         }
-        if (section === 'Acknowledged' && !actionHistory?.known && sameAlert) actionHistory = prior.actionHistory;
+        if (section === 'Acknowledged' && !actionHistory?.known && epochPrior) actionHistory = epochPrior.actionHistory;
         if (section !== 'Acknowledged') actionHistory = null;
         const severity = ['warning', 'critical', 'normal'].includes(first.severity) ? first.severity : 'unknown';
         const hasUserComment = note === 'present' && (reaction?.type === 'note' ? reaction.hasUserComment === true : evidence.hasUserComment === true);
@@ -166,6 +174,8 @@
       const view = createView(fields, records, byEntity, ids, unknown, isCurrent);
       if (readErrorAt !== null && Number.isFinite(metadata.observedAt) && observedAt > readErrorAt) readErrorAt = null;
       latest = view; latestPayload = payload;
+      // Один scalar view сохраняет непрерывность через route cleanup, не удерживая API payload.
+      if (responseComplete && metadata.completeResponse === true && view.complete) continuityView = view;
       return view;
     }
 
@@ -232,7 +242,7 @@
     function clear(options) {
       generation++; latest = null; latestPayload = null; restored = null;
       if (options?.preserveReadError !== true) readErrorAt = null;
-      if (options?.preserveActionContext !== true) actionState?.clear();
+      if (options?.preserveActionContext !== true) { continuityView = null; actionState?.clear(); }
     }
     return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot, markReadError, getReadStatus, captureActionContext });
   }

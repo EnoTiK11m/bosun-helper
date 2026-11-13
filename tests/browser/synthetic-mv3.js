@@ -9,6 +9,7 @@ const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extensi
 const { safetyTrace, checkTrace } = require('../alert-notes-test');
 const { cacheMaps } = require('../snapshot-state-test');
 const runNoteLedgerLifecycle = require('./note-ledger-lifecycle');
+const runNoteReactionRoute = require('./note-reaction-route');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function bosunModel() {
@@ -605,6 +606,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.deepEqual(rootOwner.errors, []); assert.deepEqual(rootActor.errors, []);
     await closePage(rootOwner);
     await value(ledgerStorage.client, 'chrome.storage.local.remove("bosunNoteActionsV1").then(()=>true)');
+    await runNoteReactionRoute({ config: CONFIG, storage: ledgerStorage, extensionId: ledgerId, createPage, closePage, isolated, value, waitFor });
     const causalProbe = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&causal-probe=1`);
     const causalContext = await isolated(causalProbe, ledgerId), stamp = Date.now() - 1000;
     const causalOrigin = `https://${CONFIG.bosunHosts[0]}`, emptyProof = { known: true, total: 0, active: 0, timesKnown: true, maxAll: null, maxActive: null };

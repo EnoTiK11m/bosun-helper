@@ -95,7 +95,38 @@ testOmittedActions();
   const reopened = epoch.update(payload([row([note])]), { completeResponse: true });
   assert.equal(reopened.getById('id:501').note, 'absent', 'Acknowledged to NeedAck must require a new reaction even with unchanged State.Id');
   assert.equal(epoch.update(payload([row([note])]), { completeResponse: true }).total, 1);
+  epoch.clear({ preserveActionContext: true });
+  epoch.update({ Groups: {} }, { completeResponse: false });
+  epoch.clear({ preserveActionContext: true });
+  assert.equal(epoch.getSnapshot(null), null, 'Paused continuity exposed a current snapshot');
+  assert.equal(epoch.update(payload([row([note])]), { completeResponse: true }).getById('id:501').note, 'absent',
+    'Route cleanup forgot the known reaction epoch');
+  epoch.clear({ preserveActionContext: true });
+  const partialEpoch = payload([row([note])]); partialEpoch.Groups.Acknowledged = {};
+  assert.equal(epoch.update(partialEpoch, { completeResponse: true }).getById('id:501').note, 'unknown');
+  epoch.clear({ preserveActionContext: true });
+  assert.equal(epoch.update(payload([row([note])]), { completeResponse: true }).getById('id:501').note, 'absent');
+  epoch.clear({ preserveActionContext: true });
+  epoch.update(payload([row([note]), row([note])]), { completeResponse: true });
+  assert.equal(epoch.update(payload([row([note])]), { completeResponse: true }).getById('id:501').note, 'absent',
+    'An ambiguous intermediate response erased the route checkpoint');
   assert.equal(epoch.update(payload([row([note, { Type: 'Note', Time: '2026-01-01T00:00:01Z' }])]), { completeResponse: true }).getById('id:501').note, 'present');
+  epoch.clear({ preserveActionContext: true });
+  assert.equal(epoch.update(payload([row([note, { Type: 'Note', Time: '2026-01-01T00:00:01Z' }])]), { completeResponse: true }).getById('id:501').note, 'present');
+  const pausedAck = make(); pausedAck.update(acknowledged, { completeResponse: true });
+  pausedAck.clear({ preserveActionContext: true }); pausedAck.clear({ preserveActionContext: true });
+  pausedAck.update(payload([row([note]), row([note])]), { completeResponse: true });
+  assert.equal(pausedAck.update(payload([row([note])]), { completeResponse: true }).getById('id:501').requiresReaction, true);
+  pausedAck.clear();
+  assert.equal(pausedAck.update(payload([row([note])]), { completeResponse: true }).getById('id:501').requiresReaction, false,
+    'Final cleanup retained document continuity');
+  const wrongPair = make(); wrongPair.update(acknowledged, { completeResponse: true });
+  wrongPair.clear({ preserveActionContext: true });
+  assert.equal(wrongPair.update(payload([row([note], 'synthetic.other-pair{}')]), { completeResponse: true }).getById('id:501').requiresReaction, false);
+  const pausedConfirmed = make(); pausedConfirmed.update(payload([row([note])]), { completeResponse: true });
+  pausedConfirmed.clear({ preserveActionContext: true });
+  assert.equal(pausedConfirmed.update(payload([row({})]), { completeResponse: true }).getById('id:501').displayNote, 'unknown',
+    'Reaction checkpoint must not restore display confirmation after cleanup');
   const changed = row([note]); changed.State.CurrentStatus = 'critical';
   const uninterrupted = make(); uninterrupted.update(payload([row([note])]), { completeResponse: true });
   assert.equal(uninterrupted.update(payload([changed]), { completeResponse: true }).getById('id:501').note, 'present');
