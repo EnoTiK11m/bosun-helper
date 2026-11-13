@@ -8,6 +8,7 @@ const { CdpClient } = require('./harness/cdp-client');
 const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extension');
 const { safetyTrace, checkTrace } = require('../alert-notes-test');
 const { cacheMaps } = require('../snapshot-state-test');
+const runNoteLedgerLifecycle = require('./note-ledger-lifecycle');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function bosunModel() {
@@ -594,6 +595,10 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     }
     assert.equal(await value(rootWorkerClient, '__rootCounters.receipts'), rootCounters.receipts + 2,
       'Ordinary startup replayed an early native receipt');
+    await runNoteLedgerLifecycle({ config: CONFIG, worker: rootWorkerClient, storage: ledgerStorage, extensionId: ledgerId,
+      owner: rootOwner, ownerOptions: rootOptions, createPage, closePage, isolated, value, waitFor });
+    assert.equal(await value(rootWorkerClient, '__rootCounters.receipts'), rootCounters.receipts + 6,
+      'BFCache replayed a native receipt');
     await value(rootWorkerClient, 'chrome.runtime.onMessage.removeListener(__rootMessageCounter);true');
     rootWorkerClient.close();
     rootOptions.holdUpdates = false;
