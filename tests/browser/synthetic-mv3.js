@@ -76,6 +76,14 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
         const operation = (async () => {
           const address = new URL(event.request.url);
           assert.ok([CONFIG.bosunHosts[0], CONFIG.grafanaHost].includes(address.hostname));
+          if (fixtureOptions.deferStartup && address.pathname === '/synthetic-init-delay.js') {
+            page.startupScriptPaused = true;
+            await waitFor(() => fixtureOptions.releaseStartup || page.closed, 'released deferred startup', 30000);
+            if (page.closed) return;
+            await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }], body: Buffer.from('void 0;').toString('base64') });
+            return;
+          }
           if (event.request.method === 'POST' && fixtureOptions.nativeActions === true) {
             assert.equal(address.pathname, '/api/action');
             page.nativePosts = (page.nativePosts || 0) + 1;
@@ -109,15 +117,17 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
               JSON.stringify('<div class="panel-body"><div class="panel" ng-repeat="child in group.Children" id="native-child"><div class="panel-heading"><h4 class="panel-title"><span ng-show="state.Id">#123</span><span ng-bind="child.Subject || child.AlertKey">synthetic child</span></h4></div></div></div>') + ');</script>' : '');
           await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
             responseHeaders: [{ name: 'Content-Type', value: api ? 'application/json' : 'text/html; charset=utf-8' }],
-            body: Buffer.from(body).toString('base64') });
+            body: Buffer.from(body + (!api && fixtureOptions.deferStartup ? '<script defer src="/synthetic-init-delay.js"></script>' : '')).toString('base64') });
         })();
         page.tasks.add(operation);
         operation.catch(() => { if (!page.closed) page.errors.push('interception failure'); }).finally(() => page.tasks.delete(operation));
       }]);
       await client.send('Fetch.enable', { patterns: ['bosun', 'grafana'].map(host => ({ urlPattern: `https://${host}.example.test/*` })) });
     }
-    const loaded = client.once('Page.loadEventFired');
-    await client.send('Page.navigate', { url }); await loaded;
+    const loaded = fixtureOptions.deferStartup ? null : client.once('Page.loadEventFired');
+    await client.send('Page.navigate', { url });
+    if (fixtureOptions.deferStartup) await waitFor(() => page.startupScriptPaused, 'deferred resource requested');
+    else await loaded;
     return page;
   }
   async function closePage(page) {
@@ -552,8 +562,41 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal(rootCounters.receipts, 1, 'Root receipt was resent');
     assert.ok(rootCounters.contexts <= rootOwner.alertsRequests + 2, 'Context echo created an unbounded publication loop');
     assert.equal(rootActor.alertsRequests || 0, 0, 'Native receipt introduced action-page polling');
+    rootOptions.holdUpdates = true;
+    for (const closeEarly of [false, true]) {
+      const earlyOptions = { nativeActions: true, deferStartup: true };
+      const earlyPage = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&early-close=${closeEarly}`, true, earlyOptions);
+      await isolated(earlyPage, ledgerId);
+      await value(earlyPage.client, `globalThis.__earlyDomReady=false;globalThis.__earlyDone=false;
+        document.addEventListener('DOMContentLoaded',()=>__earlyDomReady=true);
+        const button=document.createElement('button');button.textContent='Synthetic early Note';
+        button.style.cssText='position:fixed;left:10px;top:10px;width:180px;height:40px;z-index:2147483647';
+        button.onclick=()=>{const request=new XMLHttpRequest();request.open('POST','/api/action');
+          request.onloadend=event=>{__earlyDone=event.isTrusted&&request.status===200;};
+          request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic early note'}));};
+        document.body.appendChild(button);true`);
+      const earlyStamp = Date.now();
+      await earlyPage.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
+      await earlyPage.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
+      await waitFor(() => value(earlyPage.client, '__earlyDone'), 'early trusted native XHR');
+      await waitFor(() => value(ledgerStorage.client,
+        `chrome.storage.local.get('bosunNoteActionsV1').then(v=>JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0][6]>=${earlyStamp})`),
+        'early native receipt must reach worker before DOMContentLoaded');
+      assert.equal(await value(earlyPage.client, '__earlyDomReady'), false);
+      assert.equal(earlyPage.nativePosts, 1); assert.equal(earlyPage.alertsRequests, 0);
+      if (!closeEarly) {
+        earlyOptions.releaseStartup = true;
+        await waitFor(() => value(earlyPage.client, '__earlyDomReady'), 'ordinary startup after early receipt');
+      }
+      assert.deepEqual(earlyPage.errors, []); await closePage(earlyPage);
+      await waitFor(() => value(rootOwner.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon[data-note-reaction=pending]"))'),
+        'early native receipt must survive source closure');
+    }
+    assert.equal(await value(rootWorkerClient, '__rootCounters.receipts'), rootCounters.receipts + 2,
+      'Ordinary startup replayed an early native receipt');
     await value(rootWorkerClient, 'chrome.runtime.onMessage.removeListener(__rootMessageCounter);true');
     rootWorkerClient.close();
+    rootOptions.holdUpdates = false;
     assert.deepEqual(rootOwner.errors, []); assert.deepEqual(rootActor.errors, []);
     await closePage(rootOwner);
     await value(ledgerStorage.client, 'chrome.storage.local.remove("bosunNoteActionsV1").then(()=>true)');

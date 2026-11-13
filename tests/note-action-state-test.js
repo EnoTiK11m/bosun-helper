@@ -608,4 +608,77 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
     assert.equal(target.owner.status('1', row().AlertKey).status, 'absent', 'An earlier API read replaced the newest read window');
   }
 }
-console.log('Note action state passed (identity/history, native receipt fences, session/causal ledger codecs, provenance, concurrent merge, stale reads and cleanup).');
+function earlyObserverHarness() {
+  class GuardedWindow extends EventTarget {
+    dispatchEvent(event) { return event.detail === 'guard-probe' ? true : super.dispatchEvent(event); }
+  }
+  const window = new GuardedWindow(), calls = [], warnings = [], seen = [];
+  const runtime = { lastError: null, sendMessage: (message, callback) => calls.push({ message, callback }) };
+  const isolated = vm.createContext({ window, document: { readyState: 'loading' }, CustomEvent,
+    chrome: { runtime }, console: { warn: (...args) => warnings.push(args) } });
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/note-action-observer.js'), 'utf8'), isolated);
+  const packet = sequence => ({ version: 1, type: 'note', source: 'a'.repeat(32), sequence,
+    keys: ['synthetic.early{}'], startedAt: 1, completedAt: 2 });
+  return { window, calls, warnings, seen, runtime, observer: isolated.BosunHelperNoteActionObserver, packet,
+    emit: value => window.dispatchEvent(new CustomEvent('bosun-helper-note-action-result-v1', { detail: JSON.stringify(value) })),
+    reply: index => calls[index].callback({ ok: true, changed: true, accepted: 0, pending: 1, raw: null, live: true }) };
+}
+for (const type of ['note', 'ack']) {
+  const h = earlyObserverHarness(), packet = { ...h.packet(1), type };
+  h.emit(packet);
+  assert.equal(h.calls.length, 1, 'A guarded native receipt waited for the document_end consumer');
+  assert.equal(h.calls[0].message.protocol, 'bosun-note-actions-v1');
+  assert.equal(h.calls[0].message.operation, 'receipt'); assert.equal(h.calls[0].message.raw, JSON.stringify(packet));
+  h.observer.start(value => h.seen.push(value));
+  assert.equal(h.calls.length, 1, 'Startup duplicated an in-flight early receipt');
+  assert.equal(h.seen.length, 0, 'Early relay created a second local native fence');
+  h.reply(0); h.observer.start(value => h.seen.push(value));
+  assert.equal(h.calls.length, 1, 'Startup replayed an already persisted receipt');
+  h.emit(h.packet(2)); assert.equal(h.seen.length, 1); assert.equal(h.calls.length, 1, 'Active consumer received a duplicate relay');
+}
+{
+  const h = earlyObserverHarness(); h.emit(h.packet(1));
+  h.calls[0].callback({ ok: false, reason: 'synthetic-secret-value' });
+  assert.equal(h.warnings.length, 1); assert.ok(!JSON.stringify(h.warnings).includes('synthetic-secret-value'));
+  h.observer.start(value => h.seen.push(value));
+  assert.equal(h.calls.length, 2, 'Startup did not retry a failed early storage receipt'); assert.equal(h.seen.length, 0);
+  h.reply(1); h.observer.start(value => h.seen.push(value)); assert.equal(h.calls.length, 2);
+}
+{
+  const h = earlyObserverHarness();
+  h.emit({ ...h.packet(1), Message: 'synthetic-secret-value' }); assert.equal(h.calls.length, 0);
+  for (let i = 1; i <= 17; i++) h.emit(h.packet(i));
+  assert.equal(h.calls.length, 16, 'Early relay exceeded its bounded queue'); assert.equal(h.warnings.length, 1);
+  const hidden = new Event('pagehide'); hidden.persisted = true; h.window.dispatchEvent(hidden);
+  let lastErrorReads = 0;
+  Object.defineProperty(h.runtime, 'lastError', { get() { lastErrorReads++; return { message: 'synthetic-secret-value' }; } });
+  h.reply(0); assert.equal(lastErrorReads, 1, 'Detached callback left runtime.lastError unchecked');
+  h.emit(h.packet(18)); assert.equal(h.calls.length, 16);
+  h.observer.start(value => h.seen.push(value)); assert.equal(h.calls.length, 16);
+  const shown = new Event('pageshow'); shown.persisted = true; h.window.dispatchEvent(shown);
+  h.emit(h.packet(19)); assert.equal(h.seen.length, 1);
+  h.observer.stop(); h.emit(h.packet(20)); assert.equal(h.calls.length, 16); assert.equal(h.seen.length, 1);
+}
+{
+  const h = earlyObserverHarness();
+  for (let i = 1; i <= 16; i++) h.emit(h.packet(i));
+  const hidden = new Event('pagehide'); hidden.persisted = true; h.window.dispatchEvent(hidden);
+  const shown = new Event('pageshow'); shown.persisted = true; h.window.dispatchEvent(shown);
+  h.emit(h.packet(17)); assert.equal(h.calls.length, 16, 'Lifecycle reset bypassed the in-flight relay limit');
+  h.reply(0); h.observer.start(value => h.seen.push(value));
+  assert.equal(h.calls.length, 17); assert.equal(h.seen.length, 0);
+}
+for (const malformed of [{ ok: 1 }, { ok: true },
+  { ok: true, changed: true, accepted: 2, pending: 0, raw: null, live: true }]) {
+  const h = earlyObserverHarness(); h.emit(h.packet(1)); h.calls[0].callback(malformed);
+  assert.equal(h.warnings.length, 1); h.observer.start(value => h.seen.push(value));
+  assert.equal(h.calls.length, 2, 'Invalid storage success discarded an early receipt');
+}
+{
+  const h = earlyObserverHarness(); h.runtime.sendMessage = () => { throw Error('synthetic-secret-value'); };
+  h.emit(h.packet(1)); assert.equal(h.warnings.length, 1); assert.equal(h.calls.length, 0);
+  h.runtime.sendMessage = (message, callback) => h.calls.push({ message, callback });
+  h.observer.start(value => h.seen.push(value)); assert.equal(h.calls.length, 1);
+  h.reply(0); assert.equal(h.seen.length, 0); assert.ok(!JSON.stringify(h.warnings).includes('synthetic-secret-value'));
+}
+console.log('Note action state passed (identity/history, native receipt fences, session/causal ledger codecs, provenance, concurrent merge, stale reads, early guarded relay and cleanup).');
