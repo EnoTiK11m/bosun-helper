@@ -14,10 +14,16 @@ module.exports = async function runNoteReactionRoute({ config, storage, extensio
   await waitFor(() => value(storage.client,
     'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1?.entries?.[0]?.history?.some(raw=>JSON.parse(raw).contexts.some(row=>row[0]==="123")))'),
     'authoritative Acknowledged baseline for reaction route');
+  assert.equal(await value(storage.client,
+    'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1.entries[0].history.some(raw=>{const p=JSON.parse(raw);return p.version===2&&p.contexts.some(row=>row[0]==="123"&&row[4]?.section==="Acknowledged")}))'), true,
+    'Actual worker storage lost Acknowledged reaction context');
   options.payload.Groups.NeedAck = [group]; options.payload.Groups.Acknowledged = [];
   const warning = () => value(actor.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon:not([data-note-freshness])"))');
   const confirmed = () => value(actor.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon:not([data-note-freshness])"))');
   await waitFor(warning, 'old Note must not close the reopened episode', 20000);
+  await waitFor(() => value(storage.client,
+    'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1?.entries?.[0]?.history?.some(raw=>{const p=JSON.parse(raw);return p.version===2&&p.contexts.some(row=>row[0]==="123"&&row[4]?.section==="NeedAck"&&row[4]?.history?.active===1)}))'),
+    'worker persisted the reopened reaction epoch');
   const contextTime = () => value(storage.client,
     'chrome.storage.local.get("bosunNoteActionsV1").then(v=>Math.max(0,...(v.bosunNoteActionsV1?.entries?.[0]?.history||[]).map(raw=>JSON.parse(raw).observedAt)))');
   async function roundTrip() {

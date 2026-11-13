@@ -237,6 +237,30 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     assert.deepEqual(await parsedAlive(), [false, false, false, false], 'Context watermark retained the decoded packet rows');
     assert.equal(await evaluate(client, '__noteGcFrame.contentWindow.__actionGc.imported.hasPending("1")'), false);
     assert.equal(await evaluate(client, '(()=>{const owner=__noteGcFrame.contentWindow.__actionGc.imported;owner.clear();return owner.exportContextLedger()===null})()'), true);
+    await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
+      const proof = { known: true, total: 1, active: 1, timesKnown: true, maxAll: [0, 0, 1], maxActive: [0, 0, 1] };
+      const stamp = Date.now();
+      const raw = JSON.stringify({ version: 2, origin: 'https://bosun.example.test', observedAt: stamp - 10, requestStartedAt: stamp - 20,
+        conflicted: false, truncated: false, contexts: [['1', 'synthetic.reaction.gc{}', 'present', proof, { section: 'NeedAck', history: proof }]] });
+      const owner = BosunHelperNoteActionState.createNoteActionState({ origin: 'https://bosun.example.test', now: Date.now });
+      const refs = [], parse = JSON.parse; let pin;
+      JSON.parse = function (text) {
+        const value = parse(text);
+        if (text === raw) {
+          const reaction = value.contexts[0][4]; pin = reaction.history.maxAll;
+          refs.push(new WeakRef(value), new WeakRef(reaction), new WeakRef(reaction.history), new WeakRef(pin));
+        }
+        return value;
+      };
+      try { if (!owner.mergeContextLedger(raw)) throw Error('Reaction context import failed'); }
+      finally { JSON.parse = parse; }
+      globalThis.__reactionGc = { owner, refs, pin };
+    }).toString())} + ')()')`);
+    const reactionAlive = () => evaluate(client, '__noteGcFrame.contentWindow.__reactionGc.refs.map(ref=>Boolean(ref.deref()))');
+    await collect(); assert.deepEqual(await reactionAlive(), [false, false, false, true], 'Reaction codec retained its decoded packet');
+    assert.equal(await evaluate(client, '__noteGcFrame.contentWindow.__reactionGc.owner.getReactionContext({id:"1",key:"synthetic.reaction.gc{}"}).history.active'), 1);
+    await evaluate(client, '__noteGcFrame.contentWindow.__reactionGc.pin=null;void 0'); await collect();
+    assert.deepEqual(await reactionAlive(), [false, false, false, false], 'Reaction proof retained a mutable decoded tuple');
     await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((async function () {
       const refs = []; let value = { version: 2, entries: [] };
       const store = BosunHelperNoteLedger.createCausalStore({

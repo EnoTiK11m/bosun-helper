@@ -58,6 +58,84 @@ function create(initial = row(), options = {}) {
   return { owner, capture, receipt, describe, clock: value => clock = value };
 }
 {
+  const producer = create(row([note()]));
+  const baseline = history(row([note()]));
+  producer.capture([row([note()])], { requestStartedAt: 90,
+    get: () => ({ note: 'absent', historicalNote: 'present', requiresReaction: true, epochHistory: baseline }) });
+  const packet = copy(producer.owner.exportContextLedger());
+  assert.equal(packet.version, 2, 'Trusted context lost the reaction epoch during serialization');
+  assert.deepEqual(packet.contexts[0][4], { section: 'NeedAck', history: copy(baseline) });
+  const cold = create(); assert.equal(cold.owner.mergeContextLedger(JSON.stringify(packet)), true);
+  const identity = data.getNoteActionIdentity(row());
+  assert.deepEqual(copy(cold.owner.getReactionContext(identity)), { section: 'NeedAck', history: copy(baseline), observedAt: 100, requestStartedAt: 90 });
+  assert.equal(cold.owner.getReactionContext({ ...identity, key: 'synthetic.other{}' }), null);
+  assert.equal(cold.owner.getReactionContext({ ...identity, id: '2' }), null);
+  assert.equal(cold.owner.hasPending(identity.id), false, 'Reaction context fabricated a native action');
+  assert.equal(cold.owner.mergeContextLedger(JSON.stringify(packet)), false);
+  for (const mutate of [p => p.version = 3, p => p.contexts[0].pop(), p => p.contexts[0][4].extra = true,
+    p => p.contexts[0][4].section = 'Other', p => p.contexts[0][4].history.maxAll[1] = 1000000,
+    p => p.contexts[0][4].history.private = 'synthetic', p => p.contexts[0][4].section = 'Acknowledged']) {
+    const malformed = copy(packet); mutate(malformed);
+    // Acknowledged использует историю строки и не принимает второй, противоречивый baseline.
+    if (malformed.contexts[0][4]?.section === 'Acknowledged') malformed.contexts[0][4].history = null;
+    const target = create(); assert.equal(target.owner.mergeContextLedger(JSON.stringify(malformed)), false);
+    assert.equal(target.owner.getCacheRevision(), 0);
+  }
+  const unknown = copy(packet); unknown.contexts[0][4].history = null;
+  const uncertain = create(); assert.equal(uncertain.owner.mergeContextLedger(JSON.stringify(unknown)), true);
+  assert.equal(uncertain.owner.getReactionContext(identity).history, null);
+  const cached = create(); assert.equal(cached.owner.restoreCache(JSON.stringify(producer.owner.exportCache())), true);
+  assert.equal(cached.owner.getReactionContext(identity), null, 'Page-writable cache acquired trusted reaction proof');
+  cold.clock(600101); assert.equal(cold.owner.getReactionContext(identity), null);
+  cold.clock(99); assert.equal(cold.owner.getReactionContext(identity), null);
+  cold.owner.clear(); assert.equal(cold.owner.getReactionContext(identity), null);
+  const acknowledged = create(row([note()]));
+  acknowledged.owner.capture({ Groups: { NeedAck: [], Acknowledged: [{ Children: [row([note()])] }] } },
+    { observedAt: 100, requestStartedAt: 90, sourceComplete: true, isCurrent: () => true,
+      get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }) });
+  assert.equal(acknowledged.owner.exportContextLedger().contexts[0][4].section, 'Acknowledged');
+  assert.deepEqual(copy(acknowledged.owner.getReactionContext(identity).history), copy(baseline));
+  const conflict = copy(packet); conflict.contexts[0][4].history = null;
+  const conflicted = create(); conflicted.owner.mergeContextLedger(JSON.stringify(packet));
+  assert.equal(conflicted.owner.mergeContextLedger(JSON.stringify(conflict)), true);
+  assert.equal(conflicted.owner.exportContextLedger().conflicted, true);
+  assert.equal(conflicted.owner.getReactionContext(identity), null, 'A same-window conflict selected an arbitrary reaction proof');
+  const later = copy(packet); later.requestStartedAt = 140; later.observedAt = 150; later.contexts[0][4] = null;
+  assert.equal(conflicted.owner.mergeContextLedger(JSON.stringify(later)), true);
+  assert.equal(conflicted.owner.getReactionContext(identity), null);
+  assert.equal(conflicted.owner.mergeContextLedger(JSON.stringify(packet)), false, 'Older epoch replaced a newer window');
+  const legacy = copy(packet); legacy.version = 1; legacy.contexts[0].pop();
+  const old = create(); assert.equal(old.owner.mergeContextLedger(JSON.stringify(legacy)), true);
+  assert.equal(old.owner.getReactionContext(identity), null, 'Legacy context invented a reaction epoch');
+  const wrongOrigin = copy(packet); wrongOrigin.origin = 'https://other.example.test';
+  assert.equal(create().owner.mergeContextLedger(JSON.stringify(wrongOrigin)), false);
+  const missing = copy(packet); missing.contexts = []; missing.truncated = true;
+  const fragments = create(); fragments.owner.mergeContextLedger(JSON.stringify(missing));
+  assert.equal(fragments.owner.mergeContextLedger(JSON.stringify(packet)), true);
+  assert.equal(fragments.owner.getReactionContext(identity).section, 'NeedAck');
+  packet.contexts[0][4].history.maxAll[0]++;
+  assert.deepEqual(copy(producer.owner.getReactionContext(identity).history), copy(baseline), 'Export retained a mutable proof alias');
+  const bounded = create(row([note()]));
+  bounded.capture(Array.from({ length: 2000 }, (_, i) => row([note()], i + 1, 'synthetic.reaction.' + i)), {
+    requestStartedAt: 90, get: () => ({ historicalNote: 'present', requiresReaction: true, epochHistory: baseline }) });
+  const boundedRaw = JSON.stringify(bounded.owner.exportContextLedger());
+  assert.ok(boundedRaw.length <= context.BosunHelperNoteActionState.MAX_CACHE_RAW);
+  const boundedPacket = JSON.parse(boundedRaw);
+  assert.equal(boundedPacket.truncated, true); assert.ok(boundedPacket.contexts.length > 0);
+  assert.equal(create().owner.mergeContextLedger(boundedRaw), true);
+  const acknowledgedRows = Array.from({ length: 2000 }, (_, i) => row([note()], i + 1, 'synthetic.reaction.' + i));
+  const acknowledgedBounded = create();
+  acknowledgedBounded.owner.capture({ Groups: { NeedAck: [], Acknowledged: [{ Children: acknowledgedRows }] } },
+    { observedAt: 100, requestStartedAt: 90, sourceComplete: true, isCurrent: () => true,
+      get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }) });
+  assert.equal(acknowledgedBounded.owner.exportContextLedger().contexts.length, 2000,
+    'Duplicated Acknowledged history unnecessarily truncated the context');
+  const sectionConflict = copy(acknowledged.owner.exportContextLedger()); sectionConflict.contexts[0][4].section = 'NeedAck';
+  sectionConflict.contexts[0][4].history = copy(baseline);
+  assert.equal(acknowledged.owner.mergeContextLedger(JSON.stringify(sectionConflict)), true);
+  assert.equal(acknowledged.owner.getReactionContext(identity), null);
+}
+{
   const producer = create(); producer.capture([row()], { requestStartedAt: 90 });
   const packet = producer.owner.exportContextLedger();
   assert.equal(packet.version, 1); assert.equal(packet.contexts.length, 1);

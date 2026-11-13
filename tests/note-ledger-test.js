@@ -303,6 +303,35 @@ async function actionClientCases() {
   await broken.start(); broken.stop(); assert.equal(active.size, 0);
   assert.equal(JSON.stringify(errors).includes('private'), false);
 }
+async function reactionContextStoreCases() {
+  const origin = 'https://bosun.example.test';
+  let clock = 1000000, value, writes = 0;
+  const proof = { known: true, total: 1, active: 1, timesKnown: true, maxAll: [0, 0, 1], maxActive: [0, 0, 1] };
+  const packet = (section, at) => JSON.stringify({ version: 2, origin, observedAt: at, requestStartedAt: at - 10,
+    conflicted: false, truncated: false, contexts: [['1', 'synthetic.reaction{}', 'present', proof,
+      section === 'Acknowledged' ? { section } : { section, history: proof }]] });
+  const options = { createState, now: () => clock, read: async () => value,
+    write: async (_key, next) => { value = JSON.parse(JSON.stringify(next)); writes++; } };
+  const store = api.createCausalStore(options), acknowledged = packet('Acknowledged', clock - 100);
+  assert.equal((await store.request(origin, acknowledged, 'context')).ok, true);
+  const before = packet('NeedAck', clock - 20);
+  assert.equal((await store.request(origin, before, 'context')).ok, true);
+  const restarted = api.createCausalStore(options), read = await restarted.request(origin, undefined, 'context');
+  assert.deepEqual(JSON.parse(read.raw).contexts[0][4], { section: 'NeedAck', history: proof });
+  const earlier = await restarted.request(origin, undefined, 'context', clock - 50);
+  assert.equal(JSON.parse(earlier.raw).contexts[0][4].section, 'Acknowledged');
+  const writeCount = writes; await restarted.request(origin, before, 'context');
+  assert.equal(writes, writeCount, 'Repeated epoch context caused redundant storage writes');
+  const saved = JSON.stringify(value), malformed = JSON.parse(before); malformed.contexts[0][4].history.extra = 'synthetic';
+  assert.equal((await restarted.request(origin, JSON.stringify(malformed), 'context')).reason, 'schema');
+  assert.equal(JSON.stringify(value), saved);
+  const target = createState({ origin, now: () => clock });
+  assert.equal(target.mergeContextLedger(read.raw), true);
+  assert.equal(target.getReactionContext({ id: '1', key: 'synthetic.reaction{}' }).section, 'NeedAck');
+  assert.equal(target.exportLedger(), null, 'Worker reaction proof created a native Note fence');
+  clock += 600001;
+  assert.equal((await restarted.request(origin, undefined, 'context')).raw, null);
+}
 async function causalStoreCases() {
   let value, clock = 1000000, fail = false;
   const origin = 'https://bosun.example.test';
@@ -716,5 +745,5 @@ async function receiptClientCases() {
   assert.equal(calls.length, whenDisabled); client.stop(); assert.equal(listeners.size, 0);
   assert.equal(JSON.stringify(errors).includes('private-value'), false);
 }
-storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(receiptClientCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
+storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(reactionContextStoreCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(receiptClientCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
   .catch(error => { console.error(error); process.exitCode = 1; });

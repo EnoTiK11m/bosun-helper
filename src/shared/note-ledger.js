@@ -202,7 +202,7 @@
     const parse = raw => { if (typeof raw !== 'string' || raw.length > MAX_RAW) throw Error('schema'); return JSON.parse(raw); };
     function contextPacket(origin, raw, clock = now()) {
       const value = parse(raw);
-      if (value?.version !== 1) throw Error('unsupported-context-version');
+      if (![1, 2].includes(value?.version)) throw Error('unsupported-context-version');
       const validator = createState({ origin, now: () => clock });
       if (!validator.mergeContextLedger(raw)) throw Error('context-schema');
       return validator.exportContextLedger();
