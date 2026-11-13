@@ -417,7 +417,8 @@
       if (!['actions', 'context', 'receipt'].includes(kind) || kind === 'receipt' && raw === undefined ||
         raw !== undefined && (typeof raw !== 'string' || raw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
       if (beforeAt !== undefined && (kind !== 'context' || raw !== undefined || !Number.isFinite(beforeAt) || beforeAt < 0)) return Promise.resolve({ ok: false, reason: 'schema' });
-      if (resolvedRaw !== undefined && (kind !== 'receipt' || typeof resolvedRaw !== 'string' || resolvedRaw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
+      if (resolvedRaw !== undefined && (!(kind === 'receipt' || kind === 'context' && raw !== undefined && beforeAt === undefined) ||
+        typeof resolvedRaw !== 'string' || resolvedRaw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
       if (pending >= 16) return Promise.resolve({ ok: false, reason: 'busy' });
       let receiptAdmission;
       if (kind === 'receipt') {
@@ -474,6 +475,10 @@
             entry.state.mergeContextLedger(normalizedRaw);
             if (index >= 0) entry.history.splice(index, 1);
             entry.history.push(normalizedRaw); entry.history.sort((a, b) => order(parse(a), parse(b)));
+            if (resolvedRaw !== undefined) {
+              const error = mergeActions(entry, resolvedRaw, clock);
+              if (error) return { ok: false, reason: error };
+            }
           } else {
             const error = mergeActions(entry, raw, clock);
             if (error) return { ok: false, reason: error };
@@ -591,14 +596,14 @@
         void send({ operation: 'write', raw }).then(() => { writes--; if (started && queued) void flush(); });
       } else { queued = raw; void flush(); }
     }
-    async function publishContext(raw) {
+    async function publishContext(raw, resolved) {
       if (!started || !allowed() || typeof raw !== 'string') return false;
-      if (raw.length > MAX_RAW) { fail('capacity'); return false; }
+      if (raw.length > MAX_RAW || resolved !== undefined && (typeof resolved !== 'string' || resolved.length > MAX_RAW)) { fail('capacity'); return false; }
       if (writes >= 16) { fail('busy'); return false; }
       writes++;
       try {
         // Каждое окно отправляется отдельно: coalescing мог бы потерять необходимый pre-action proof.
-        const response = await send({ protocol: CONTEXT_PROTOCOL, operation: 'write', raw });
+        const response = await send({ protocol: CONTEXT_PROTOCOL, operation: 'write', raw, ...(resolved !== undefined ? { resolved } : {}) });
         if (response?.ok !== true) { if (response?.ok) fail('response'); return false; }
         if (typeof response.changed !== 'boolean') { fail('response'); return false; }
         return true;

@@ -665,16 +665,22 @@
         rebuildAlertDataIndex(snapshotState.latestAlertsPayload, { skipGrafanaQueryIndex: true });
         applyNeedsAckMarkersFromData();
         newAlertTrackerApi?.refreshPresentation?.();
+        publishNoteContextLedger();
       }
       persistNoteActionStateToSession();
     },
     reportDiagnostics
   }) || null;
-  function publishNoteActionLedger(urgent = false) {
-    if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionLedgerClient) return;
+  function publishNoteContextLedger() {
+    if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionLedgerClient ||
+      !snapshotState.latestAlertsTrackerOwner || getAlertNoteSnapshot()?.sourceComplete !== true ||
+      refreshCoordinatorApi && refreshCoordinatorApi.ownsSnapshot?.(snapshotState.latestAlertsPayload) !== true) return;
     try {
-      const value = noteActionState?.exportLedger();
-      if (value) noteActionLedgerClient.publish(JSON.stringify(value), { urgent });
+      alertNoteStateApi.captureActionContext();
+      const context = noteActionState?.exportContextLedger(), value = noteActionState?.exportLedger();
+      if (context) void noteActionLedgerClient.publishContext(JSON.stringify(context), value ? JSON.stringify(value) : undefined)
+        .then(ok => { if (!ok) reportDiagnostics('note-context-ledger-publish-failed'); },
+          () => reportDiagnostics('note-context-ledger-publish-failed'));
     } catch (_) { reportDiagnostics('note-action-ledger-publish-failed'); }
   }
   const alertMarkerCacheApi = globalThis.BosunHelperAlertMarkerCache.createAlertMarkerCache({
@@ -2798,10 +2804,10 @@
     rebuildAlertDataIndex(payload, { noteObservedAt: alertPayloadReceiptTimes.get(payload) ??
       (Number.isFinite(metadata.fetchedAt) ? metadata.fetchedAt : Date.now()),
       noteRequestStartedAt: metadata?.requestStartedAt ?? alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt });
-    persistNoteActionStateToSession();
     persistAlertMarkerCacheToSession();
     // Окно нового API-read — causal watermark, даже когда Note/status остались прежними.
-    if (getAlertNoteSnapshot()?.sourceComplete === true) publishNoteActionLedger();
+    publishNoteContextLedger();
+    persistNoteActionStateToSession();
     const trackerOwner = metadata?.source !== 'follower';
     const previousTrackerPermission = newAlertTrackerMutationAllowed;
     newAlertTrackerMutationAllowed = trackerOwner;
@@ -3008,6 +3014,11 @@
     globalThis.BosunHelperNoteActionObserver?.start(receipt => {
       if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionState) return;
       const before = noteActionState.getCacheRevision(), accepted = noteActionState.accept(receipt);
+      // Отдельная страница действия не знает identity: worker разрешит receipt по контексту владельца API.
+      try {
+        const resolved = noteActionState.exportLedger();
+        void noteActionLedgerClient?.receiveReceipt(JSON.stringify(receipt), resolved ? JSON.stringify(resolved) : undefined);
+      } catch (_) { reportDiagnostics('note-action-ledger-publish-failed'); }
       if (!accepted && noteActionState.getCacheRevision() === before) return;
       persistNoteActionStateToSession();
       if (isDashboardEnhancementsPage() && snapshotState.latestAlertsPayload) {
@@ -3018,7 +3029,6 @@
         applyNeedsAckMarkersFromData();
         newAlertTrackerApi?.refreshPresentation?.();
       }
-      publishNoteActionLedger(true);
     });
     window.addEventListener('pagehide', (event) => {
       persistNoteActionStateToSession();

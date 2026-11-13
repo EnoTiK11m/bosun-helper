@@ -43,22 +43,23 @@ importScripts('../../config.js', '../bosun/note-action-state.js', '../bosun/aler
       const url = new URL(sender.url);
       const readBefore = message.protocol === api.CONTEXT_PROTOCOL && message.operation === 'read-before';
       const receiptWrite = message.protocol === api.ACTION_PROTOCOL && message.operation === 'receipt';
+      const contextWrite = message.protocol === api.CONTEXT_PROTOCOL && message.operation === 'write';
       if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) ||
         url.protocol !== 'https:' || !globalThis.BosunHelperLocalConfig?.bosunHosts?.some(host => typeof host === 'string' && host.trim().toLowerCase() === url.host) ||
         (typeof sender.origin === 'string' && sender.origin !== url.origin) ||
         !['read', 'write'].includes(message.operation) && !readBefore && !receiptWrite ||
         readBefore && (!Number.isFinite(message.startedAt) || message.startedAt < 0) ||
-        receiptWrite && message.resolved !== undefined && typeof message.resolved !== 'string' ||
+        (receiptWrite || contextWrite) && message.resolved !== undefined && typeof message.resolved !== 'string' ||
         ((message.operation === 'write' || receiptWrite) && typeof message.raw !== 'string')) throw Error('sender');
       origin = url.origin;
       if ([api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message.protocol) && Object.keys(message).some(key =>
-        !(receiptWrite ? ['protocol', 'operation', 'raw', 'resolved'] : message.operation === 'write' ? ['protocol', 'operation', 'raw'] : readBefore ? ['protocol', 'operation', 'startedAt'] : ['protocol', 'operation']).includes(key))) throw Error('sender');
+        !(receiptWrite || contextWrite ? ['protocol', 'operation', 'raw', 'resolved'] : message.operation === 'write' ? ['protocol', 'operation', 'raw'] : readBefore ? ['protocol', 'operation', 'startedAt'] : ['protocol', 'operation']).includes(key))) throw Error('sender');
     } catch (_) { respond({ ok: false, reason: 'sender' }); return; }
     const selected = [api.ACTION_PROTOCOL, api.CONTEXT_PROTOCOL].includes(message.protocol) ? actionStore : store;
     void selected.request(origin, ['write', 'receipt'].includes(message.operation) ? message.raw : undefined,
       message.operation === 'receipt' ? 'receipt' : message.protocol === api.CONTEXT_PROTOCOL ? 'context' : 'actions',
       message.operation === 'read-before' ? message.startedAt : undefined,
-      message.operation === 'receipt' ? message.resolved : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
+      message.operation === 'receipt' || message.protocol === api.CONTEXT_PROTOCOL && message.operation === 'write' ? message.resolved : undefined).then(respond, () => respond({ ok: false, reason: 'storage' }));
     return true;
   });
 })();

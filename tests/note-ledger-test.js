@@ -140,6 +140,15 @@ async function workerCases() {
   const contextRaw = JSON.stringify({ version: 1, origin: 'https://bosun.example.test', observedAt: Date.now(),
     requestStartedAt: Date.now() - 10, conflicted: false, truncated: false, contexts: [] });
   assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw })).ok, true);
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw, resolved: action })).ok, true);
+  const pairedSnapshot = JSON.stringify(data);
+  assert.equal((await invoke({ protocol: contextProtocol, operation: 'write', raw: contextRaw, resolved: '{"version":3}' })).ok, false);
+  assert.equal(JSON.stringify(data), pairedSnapshot, 'Invalid combined write changed worker storage');
+  for (const message of [
+    { protocol: contextProtocol, operation: 'read', resolved: action },
+    { protocol: actionProtocol, operation: 'write', raw: action, resolved: action },
+    { protocol: contextProtocol, operation: 'write', raw: contextRaw, resolved: null }
+  ]) assert.equal((await invoke(message)).ok, false);
   assert.equal(JSON.parse((await invoke({ protocol: contextProtocol, operation: 'read' })).raw).version, 1);
   const contextAt = JSON.parse(contextRaw).observedAt;
   const earlier = await invoke({ protocol: contextProtocol, operation: 'read-before', startedAt: contextAt });
@@ -309,6 +318,25 @@ async function causalStoreCases() {
     conflicted: false, truncated: false, contexts: [['1', 'synthetic.action{node=1}', active ? 'present' : 'absent',
       { known: true, total: active, active, timesKnown: true, maxAll: active ? [0, 0, 1] : null, maxActive: active ? [0, 0, 1] : null }]] });
   const before = frame(clock - 250, clock - 240, 1), after = frame(clock - 80, clock - 70, 1);
+  let pairedValue;
+  const pairedStore = api.createCausalStore({ ...options, read: async () => pairedValue,
+    write: async (_key, next) => { pairedValue = next; } });
+  assert.equal((await pairedStore.request(origin, before, 'context', undefined, actionRaw(clock, 1, origin, 'confirmed'))).ok, true);
+  assert.equal(JSON.parse((await pairedStore.request(origin)).raw).actions[0][8], 'absent', 'Combined publication skipped stronger pre-action evidence');
+  let separateValue;
+  const separateStore = api.createCausalStore({ ...options, read: async () => separateValue,
+    write: async (_key, next) => { separateValue = next; } });
+  await separateStore.request(origin, before, 'context');
+  await separateStore.request(origin, actionRaw(clock, 1, origin, 'confirmed'));
+  assert.equal(JSON.stringify(pairedValue), JSON.stringify(separateValue), 'Atomic publication changed the resulting context/actions state');
+  const combinedSnapshot = JSON.stringify(pairedValue);
+  assert.equal((await pairedStore.request(origin, after, 'context', undefined, '{"version":3}')).ok, false);
+  assert.equal(JSON.stringify(pairedValue), combinedSnapshot, 'Failed combined publication partially saved context');
+  for (const [raw, kind, beforeAt] of [[undefined, 'context', undefined], [undefined, 'context', clock - 200],
+    [actionRaw(clock), 'actions', undefined]]) {
+    assert.equal((await pairedStore.request(origin, raw, kind, beforeAt, actionRaw(clock))).ok, false);
+    assert.equal(JSON.stringify(pairedValue), combinedSnapshot);
+  }
   let queryValue, queryClock = clock;
   const queryOptions = { ...options, now: () => queryClock, read: async () => queryValue,
     write: async (_key, next) => { queryValue = next; } };
@@ -636,6 +664,13 @@ async function receiptClientCases() {
   ], 'Context windows were coalesced or sent through the native protocol');
   calls.at(-2).callback({ ok: true, changed: true }); calls.at(-1).callback({ ok: true, changed: true });
   assert.deepEqual(await Promise.all([firstContext, secondContext]), [true, true]);
+  const combined = client.publishContext('paired-context', 'paired-actions');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).message)),
+    { protocol: api.CONTEXT_PROTOCOL, operation: 'write', raw: 'paired-context', resolved: 'paired-actions' });
+  calls.at(-1).callback({ ok: true, changed: true }); assert.equal(await combined, true);
+  const callsBeforeInvalid = calls.length;
+  for (const invalid of [null, {}, 'x'.repeat(api.MAX_RAW + 1)]) assert.equal(await client.publishContext('context', invalid), false);
+  assert.equal(calls.length, callsBeforeInvalid, 'Invalid paired ledger reached the worker');
   const current = packet(), ownRaw = ledger(current), receipt = client.receiveReceipt(JSON.stringify(current), ownRaw);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).message)), { protocol: api.ACTION_PROTOCOL, operation: 'receipt', raw: JSON.stringify(current), resolved: ownRaw });
   calls.at(-1).callback(response(ownRaw)); assert.equal(await receipt, true); assert.equal(restored.at(-1).live, true);

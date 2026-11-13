@@ -432,7 +432,14 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1?.entries?.[0]?.raw&&JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0][8])');
     await closePage(actor);
     await peer.client.send('Page.bringToFront');
-    await waitFor(async () => await actionStatus() === 'absent', 'normal API read must reject a missing persisted Note', 20000);
+    try {
+      await waitFor(async () => await actionStatus() === 'absent', 'normal API read must reject a missing persisted Note', 20000);
+    } catch (error) {
+      const state = await value(ledgerStorage.client,
+        'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1)');
+      throw Error(error.message + JSON.stringify({ state, requests: peer.alertsRequests,
+        session: await value(peer.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")') }));
+    }
     assert.ok(await value(peer.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon"))'));
     actionRow.State.Actions = [{ Type: 'Note', Time: '2026-01-01T00:00:00Z', User: 'synthetic-user', Message: 'synthetic note' }];
     await waitFor(async () => await actionStatus() === 'confirmed' && await value(peer.client,
@@ -484,6 +491,71 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(async () => await actionStatus() === 'unverified' && await value(cold.client,
       'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon"))'), 'old Note must not confirm overlapping native writes', 20000);
     assert.deepEqual(cold.errors, []); await closePage(cold);
+    await value(ledgerStorage.client, `chrome.storage.local.remove(${JSON.stringify([leaseKey, 'bosunNoteActionsV1'])}).then(()=>true)`);
+    const rootRow = { AlertKey: 'synthetic.alert{site=example}',
+      State: { Id: 123, AlertKey: 'synthetic.alert{site=example}', CurrentStatus: 'Warning', Actions: [] } };
+    const rootOptions = { nativeActions: true,
+      payload: { Groups: { NeedAck: [{ Subject: 'synthetic group', Children: [rootRow] }], Acknowledged: [] } } };
+    const rootOwner = await createPage(`https://${CONFIG.bosunHosts[0]}/?root-owner=1`, true, rootOptions);
+    await isolated(rootOwner, ledgerId);
+    await waitFor(() => value(rootOwner.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon:not([data-note-freshness])"))'),
+      'authoritative root baseline');
+    try {
+      await waitFor(() => value(ledgerStorage.client,
+        'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1?.entries?.some(e=>e.history?.some(raw=>JSON.parse(raw).contexts.some(row=>row[0]==="123"))))'),
+        'authoritative root must publish pre-action context');
+    } catch (error) {
+      throw Error(error.message + JSON.stringify({ requests: rootOwner.alertsRequests,
+        state: await value(ledgerStorage.client, `chrome.storage.local.get(${JSON.stringify([leaseKey, 'bosunNoteActionsV1'])})`),
+        session: await value(rootOwner.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")') }));
+    }
+    rootOptions.holdUpdates = true;
+    const rootActor = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&root-cold=1`, true, rootOptions);
+    await isolated(rootActor, ledgerId);
+    assert.equal(rootActor.alertsRequests || 0, 0, 'Cold action page fetched alerts');
+    assert.equal(await value(rootActor.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")?.contexts?.length||0'), 0,
+      'Cold action page unexpectedly inherited dashboard context');
+    const rootWorkerTarget = await waitFor(async () => (await (await fetch(debugOrigin + '/json/list')).json()).find(target =>
+      target.type === 'service_worker' && target.url.includes(ledgerId)), 'cold root worker target');
+    const rootWorkerClient = new CdpClient(rootWorkerTarget.webSocketDebuggerUrl); await rootWorkerClient.send('Runtime.enable');
+    // Задерживаем только fixture storage: native источник закрывается до записи и IPC-ответа.
+    await value(rootWorkerClient, `globalThis.__rootOriginalSet=chrome.storage.local.set;
+      globalThis.__rootCounters={contexts:0,receipts:0};
+      globalThis.__rootMessageCounter=message=>{
+        if(message.protocol==='bosun-note-context-v1'&&message.operation==='write')__rootCounters.contexts++;
+        if(message.protocol==='bosun-note-actions-v1'&&message.operation==='receipt')__rootCounters.receipts++;
+      };chrome.runtime.onMessage.addListener(__rootMessageCounter);
+      chrome.storage.local.set=function(data,callback){if(data.bosunNoteActionsV1?.entries?.some(entry=>entry.raw&&
+        JSON.parse(entry.raw).actions?.some(row=>row[0]==='123'&&row[8]==='pending'))){
+        globalThis.__rootHeldWrite=()=>globalThis.__rootOriginalSet.call(chrome.storage.local,data,callback);
+      }else globalThis.__rootOriginalSet.call(chrome.storage.local,data,callback);};true`);
+    await value(rootActor.client, `(() => {const button=document.createElement('button');button.textContent='Synthetic native Note';
+      button.style.cssText='position:fixed;left:10px;top:10px;width:180px;height:40px;z-index:2147483647';
+      button.onclick=()=>{const request=new XMLHttpRequest();request.open('POST','/api/action',true);
+        request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic note'}));};
+      document.body.appendChild(button);return true;})()`);
+    await rootActor.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await rootActor.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await waitFor(() => value(rootWorkerClient, 'Boolean(globalThis.__rootHeldWrite)'), 'cold root receipt before storage commit');
+    assert.equal(rootActor.nativePosts, 1, 'Cold native action was resent');
+    await closePage(rootActor);
+    await value(rootWorkerClient, 'chrome.storage.local.set=globalThis.__rootOriginalSet;globalThis.__rootHeldWrite();globalThis.__rootHeldWrite=null;true');
+    await waitFor(() => value(rootOwner.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon[data-note-reaction=pending]"))'),
+      'cold native receipt must survive source closure before storage commit');
+    rootOptions.holdUpdates = false;
+    await rootOwner.client.send('Page.bringToFront');
+    await waitFor(async () => await actionStatus() === 'absent' && await value(rootOwner.client,
+      'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon:not([data-note-freshness])"))'),
+      'cold native receipt must await a real negative API read', 20000);
+    await delay(300);
+    const rootCounters = await value(rootWorkerClient, '({...__rootCounters})');
+    assert.equal(rootCounters.receipts, 1, 'Root receipt was resent');
+    assert.ok(rootCounters.contexts <= rootOwner.alertsRequests + 2, 'Context echo created an unbounded publication loop');
+    assert.equal(rootActor.alertsRequests || 0, 0, 'Native receipt introduced action-page polling');
+    await value(rootWorkerClient, 'chrome.runtime.onMessage.removeListener(__rootMessageCounter);true');
+    rootWorkerClient.close();
+    assert.deepEqual(rootOwner.errors, []); assert.deepEqual(rootActor.errors, []);
+    await closePage(rootOwner);
     await value(ledgerStorage.client, 'chrome.storage.local.remove("bosunNoteActionsV1").then(()=>true)');
     const causalProbe = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&causal-probe=1`);
     const causalContext = await isolated(causalProbe, ledgerId), stamp = Date.now() - 1000;
