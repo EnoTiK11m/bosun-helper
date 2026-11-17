@@ -172,6 +172,36 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       { note: 'absent', display: 'absent', status: 'absent', requiresReaction: false, confirmed: 'present' },
       { note: 'unknown', display: 'unknown', status: 'unverified', requiresReaction: false, confirmed: 'present' }
     ], 'A newer Note relative to Ack must not bypass the next native operation');
+    const coldEpoch = await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
+      const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+      const key = 'synthetic.cold-epoch{}', note = t => ({ Type: 'Note', Time: '2026-01-01T00:00:0' + t + 'Z' });
+      const row = list => ({ AlertKey: key, State: { Id: 1, Actions: list } });
+      const baseline = data.getNoteActionHistory(row([note(0)]), { completeResponse: true });
+      const results = [];
+      for (const section of ['Acknowledged', 'NeedAck']) {
+        const actions = BosunHelperNoteActionState.createNoteActionState({ origin: 'https://bosun.example.test', now: () => 300,
+          getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, normalizeChildren: x => x || [] });
+        if (!actions.mergeContextLedger(JSON.stringify({ version: 2, origin: 'https://bosun.example.test', requestStartedAt: 90,
+          observedAt: 100, conflicted: false, truncated: false, contexts: [['1', key, 'present', baseline,
+            section === 'Acknowledged' ? { section } : { section, history: baseline }]] }))) throw Error('Cold epoch import failed');
+        const owner = BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions, getIdentity: data.getNoteActionIdentity,
+          readHistory: data.getNoteActionHistory, readEvidence: data.getEntityNoteEvidence, normalizeChildren: x => x || [],
+          getChildStableKey: x => 'id:' + x.State.Id, getGroupStableKey: x => 'id:' + x.State.Id,
+          getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+        const read = (list, start) => owner.update({ Groups: { NeedAck: [{ Children: [row(list)] }], Acknowledged: [] } },
+          { completeResponse: true, requestStartedAt: start, observedAt: 150 }).getById('id:1');
+        const unordered = read([note(0)], 95).note;
+        const old = read([note(0)], 140), repeated = read([note(0)], 140);
+        const updated = read([note(0), note(1)], 140);
+        results.push({ section, unordered, old: old.note, repeated: repeated.note, requires: old.requiresReaction,
+          historical: old.historicalNote, updated: updated.note });
+        owner.clear(); if (actions.exportContextLedger() !== null) throw Error('Cold epoch cleanup failed');
+      }
+      return results;
+    }).toString())} + ')()')`);
+    assert.deepEqual(coldEpoch, ['Acknowledged', 'NeedAck'].map(section => ({ section, unordered: 'unknown',
+      old: 'absent', repeated: 'absent', requires: true, historical: 'present', updated: 'present' })),
+    'A fresh Note owner must consume trusted reaction history before confirming an old Note');
     await client.send('HeapProfiler.enable');
     const collect = async () => { await client.send('HeapProfiler.collectGarbage'); await client.send('HeapProfiler.collectGarbage'); };
     const alive = () => evaluate(client, '__noteGcFrame.contentWindow.__noteGc.refs.map(row => ({ payload: Boolean(row.payload.deref()), child: Boolean(row.child.deref()) }))');

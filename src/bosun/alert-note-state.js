@@ -119,6 +119,19 @@
         }
         let requiresReaction = epochPrior?.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
         let epochHistory = requiresReaction ? epochPrior ? epochPrior.epochHistory : acknowledged?.actionHistory : null;
+        if (section === 'NeedAck' && exactIdentity && !requiresReaction &&
+          (!epochPrior || epochPrior.note === 'unknown' && epochPrior.displayNote !== 'present')) {
+          try {
+            const shared = actionState?.getReactionContext?.(exactIdentity);
+            if (shared && (shared.section === 'Acknowledged' || shared.section === 'NeedAck')) {
+              const ordered = Number.isFinite(requestStartedAt) && requestStartedAt >= 0 && requestStartedAt <= observedAt &&
+                (shared.observedAt <= requestStartedAt || shared.section === 'NeedAck' &&
+                  shared.observedAt === observedAt && shared.requestStartedAt === requestStartedAt);
+              if (ordered) { requiresReaction = true; epochHistory = shared.history; }
+              else note = 'unknown';
+            }
+          } catch (_) { failed('reaction-context'); note = 'unknown'; }
+        }
         let actionHistory = null;
         if (alertKey && (section === 'Acknowledged' || requiresReaction)) {
           try { actionHistory = readHistory(first.entity, { completeResponse: responseComplete && metadata.completeResponse === true }); }

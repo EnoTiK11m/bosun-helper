@@ -280,6 +280,68 @@ function create(initial = row(), options = {}) {
   notes.captureActionContext(); assert.equal(actions.owner.exportContextLedger().contexts[0][2], 'present');
 }
 {
+  const origin = 'https://bosun.example.test', oldNote = note('2026-01-01T00:00:00Z');
+  const newerNote = note('2026-01-01T00:00:01Z');
+  const key = row().AlertKey, before = history(row([oldNote]));
+  const packet = section => JSON.stringify({ version: 2, origin, requestStartedAt: 90, observedAt: 100,
+    conflicted: false, truncated: false, contexts: [['1', key, 'present', before,
+      section === 'Acknowledged' ? { section } : { section, history: before }]] });
+  const make = (section, wrap = state => state) => {
+    const actions = create(); assert.equal(actions.owner.mergeContextLedger(packet(section)), true);
+    const notes = context.BosunHelperAlertNoteState.createAlertNoteState({ actionState: wrap(actions.owner),
+      getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, readEvidence: data.getEntityNoteEvidence,
+      normalizeChildren: x => x || [], getChildStableKey: x => 'id:' + x.State.Id, getGroupStableKey: x => 'id:' + x.State.Id,
+      getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+    const read = (list, more = {}) => notes.update({ Groups: { NeedAck: [{ Children: [row(list)] }], Acknowledged: [] } },
+      { completeResponse: true, requestStartedAt: 140, observedAt: 150, ...more }).getById('id:1');
+    return { actions, notes, read };
+  };
+  for (const section of ['Acknowledged', 'NeedAck']) {
+    const cold = make(section), old = cold.read([oldNote]);
+    assert.equal(old.note, 'absent', 'A cold Note owner ignored trusted reaction evidence');
+    assert.equal(old.requiresReaction, true); assert.equal(old.historicalNote, 'present');
+    assert.equal(cold.read([oldNote]).note, 'absent');
+    assert.equal(cold.read([oldNote, newerNote]).note, 'present');
+    assert.equal(cold.read([oldNote, newerNote]).requiresReaction, false);
+    const partial = make(section); assert.equal(partial.read([oldNote], { completeResponse: false }).note, 'unknown');
+    assert.equal(partial.read([oldNote]).note, 'absent');
+    for (const bad of [{ requestStartedAt: undefined }, { requestStartedAt: 95 }, { requestStartedAt: 151 }]) {
+      const unordered = make(section); assert.equal(unordered.read([oldNote], bad).note, 'unknown');
+      assert.equal(unordered.read([oldNote]).note, 'absent', 'An unordered first read lost the trusted epoch');
+    }
+    const different = make(section);
+    const other = different.notes.update({ Groups: { NeedAck: [{ Children: [row([oldNote], 2, 'synthetic.other{}')] }], Acknowledged: [] } },
+      { completeResponse: true, requestStartedAt: 140, observedAt: 150 }).getById('id:2');
+    assert.equal(other.note, 'present', 'Trusted epoch crossed the strong identity boundary');
+    assert.equal(make(section).read([oldNote], { requestStartedAt: 90, observedAt: 100 }).note,
+      section === 'NeedAck' ? 'absent' : 'unknown', 'Only a same-window NeedAck proof may establish the current epoch');
+    const unknown = make(section), raw = JSON.parse(packet('NeedAck'));
+    raw.requestStartedAt = 110; raw.observedAt = 120; raw.contexts[0][4].history = null;
+    assert.equal(unknown.actions.owner.mergeContextLedger(JSON.stringify(raw)), true);
+    assert.equal(unknown.read([oldNote, newerNote]).note, 'unknown', 'An unknown reaction baseline confirmed a Note');
+  }
+  let throws = true, calls = 0;
+  const failing = make('NeedAck', state => ({ ...state, getReactionContext(identity) {
+    calls++; if (throws) throw Error('synthetic private failure'); return state.getReactionContext(identity);
+  } }));
+  assert.equal(failing.read([oldNote]).note, 'unknown');
+  throws = false; assert.equal(failing.read([oldNote]).note, 'absent');
+  assert.equal(failing.read([oldNote, newerNote]).note, 'present');
+  const settledCalls = calls;
+  assert.equal(failing.read([oldNote, newerNote]).note, 'present'); assert.equal(calls, settledCalls);
+  throws = true;
+  assert.equal(failing.read({}).displayNote, 'present', 'Context transport uncertainty erased a previously confirmed display');
+  const native = create();
+  native.capture([row([oldNote, newerNote])], { observedAt: 180, requestStartedAt: 170 });
+  assert.equal(native.owner.accept(native.receipt()), 1);
+  const coldNative = make('NeedAck');
+  assert.equal(coldNative.actions.owner.mergeLedger(JSON.stringify(native.owner.exportLedger()), { live: true }), true);
+  const pending = coldNative.read([oldNote, newerNote], { requestStartedAt: 190, observedAt: 280 });
+  assert.equal(pending.note, 'unknown'); assert.equal(pending.reactionStatus, 'pending');
+  const negative = coldNative.read([oldNote, newerNote], { requestStartedAt: 260, observedAt: 280 });
+  assert.equal(negative.note, 'absent'); assert.equal(negative.reactionStatus, 'absent');
+}
+{
   const first = note('2026-01-01T00:00:00Z'), between = note('2026-01-01T00:00:01Z');
   const final = note('2026-01-01T00:00:02Z');
   for (const [requestStartedAt, completeResponse, expected, uncertainBaseline] of [
