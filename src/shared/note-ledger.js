@@ -414,6 +414,11 @@
     }
     function request(origin, raw, kind = 'actions', beforeAt, resolvedRaw) {
       if (!originValid(origin)) return Promise.resolve({ ok: false, reason: 'origin' });
+      const stateRead = kind === 'context-state';
+      if (stateRead) {
+        if (raw !== undefined || beforeAt !== undefined || resolvedRaw !== undefined) return Promise.resolve({ ok: false, reason: 'schema' });
+        kind = 'context';
+      }
       if (!['actions', 'context', 'receipt'].includes(kind) || kind === 'receipt' && raw === undefined ||
         raw !== undefined && (typeof raw !== 'string' || raw.length > MAX_RAW)) return Promise.resolve({ ok: false, reason: 'schema' });
       if (beforeAt !== undefined && (kind !== 'context' || raw !== undefined || !Number.isFinite(beforeAt) || beforeAt < 0)) return Promise.resolve({ ok: false, reason: 'schema' });
@@ -510,7 +515,9 @@
         if (raw === undefined) {
           if (kind === 'actions') return { ok: true, raw: entry?.raw || null };
           // Для cold native receipt подходит только окно, завершившееся до начала POST.
-          return { ok: true, raw: contextBefore(entry, beforeAt), actions: entry?.raw || null };
+          const context = contextBefore(entry, beforeAt);
+          return { ok: true, raw: context, actions: entry?.raw || null,
+            ...(stateRead ? { unavailable: Boolean(!context && entry?.lost), observedAt: clock } : null) };
         }
         return { ok: true, changed };
       }).catch(() => ({ ok: false, reason: 'storage' }));
@@ -519,9 +526,11 @@
     }
     return Object.freeze({ request });
   }
-  function createActionClient({ getRuntime, getChanges, getOrigin, createState, canRun, restore, now = () => Date.now(), reportDiagnostics = () => {} }) {
+  function createActionClient({ getRuntime, getChanges, getOrigin, createState, canRun, restore, restoreContext,
+    contextFailed = () => {}, now = () => Date.now(), reportDiagnostics = () => {} }) {
     let started = false, generation = 0, startedAt = 0, queued = null, writing = false, writes = 0;
     let reading = false, readAgain = false, event = null, listener = null;
+    let contextActive = null, contextReads = 0, contextSerial = 0, contextAgain = false;
     const fail = reason => { try { reportDiagnostics('note-action-ledger-failed', reason); } catch (_) {} };
     const allowed = () => { try { return canRun() === true; } catch (_) { fail('guard'); return false; } };
     const send = message => new Promise(resolve => {
@@ -544,6 +553,18 @@
     function changed(changes, area, expected) {
       if (area !== 'local' || !started || expected !== generation || !allowed() || !changes?.[ACTION_KEY]) return;
       try {
+        if (typeof restoreContext === 'function') {
+          const entry = value => [1, 2, 3].includes(value?.version) && Array.isArray(value.entries) && value.entries.length <= MAX_ORIGINS
+            ? value.entries.find(row => row?.origin === getOrigin()) : null;
+          const after = entry(changes[ACTION_KEY].newValue), before = entry(changes[ACTION_KEY].oldValue);
+          const same = (a, b, cap) => a === b || Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+            a.length <= cap && a.every((value, index) => value === b[index]);
+          if (after?.raw !== before?.raw || !same(after?.history, before?.history, MAX_CONTEXT_WINDOWS) ||
+            !same(after?.lost, before?.lost, 4) || JSON.stringify(after?.receipts) !== JSON.stringify(before?.receipts)) {
+            if (contextActive) contextActive.invalidated = true;
+            void refreshContext();
+          }
+        }
         const origin = getOrigin(), pick = value => [1, 2, 3].includes(value?.version) && Array.isArray(value.entries) && value.entries.length <= MAX_ORIGINS
           ? value.entries.find(entry => entry?.origin === origin)?.raw : null;
         const raw = pick(changes[ACTION_KEY].newValue), beforeRaw = pick(changes[ACTION_KEY].oldValue);
@@ -570,7 +591,12 @@
         }
         if (cold.length) deliver(JSON.stringify({ ...value, actions: cold }), false, expected);
         if (live.length) deliver(JSON.stringify({ ...value, actions: live }), true, expected);
-      } catch (_) { fail('event'); }
+      } catch (_) {
+        if (typeof restoreContext === 'function') {
+          if (contextActive) { contextActive.invalidated = true; contextAgain = true; }
+          contextFailure(expected, 'event');
+        } else fail('event');
+      }
     }
     async function readLatest() {
       if (reading) { readAgain = true; return; }
@@ -579,6 +605,49 @@
       reading = false;
       if (response?.ok) deliver(response.raw, false, expected);
       if (started && readAgain) { readAgain = false; void readLatest(); }
+    }
+    function contextFailure(expected, reason) {
+      if (!started || generation !== expected || !allowed()) return;
+      fail(reason);
+      try { contextFailed(); } catch (_) { fail('restore'); }
+    }
+    function refreshContext() {
+      if (!started || typeof restoreContext !== 'function' || !allowed()) return Promise.resolve(false);
+      if (contextActive) { contextAgain = true; return contextActive.promise; }
+      const expected = generation;
+      if (contextReads >= 16) { contextFailure(expected, 'busy'); return Promise.resolve(false); }
+      let beganAt;
+      try { beganAt = now(); } catch (_) { contextFailure(expected, 'clock'); return Promise.resolve(false); }
+      if (!Number.isFinite(beganAt) || beganAt < 0) { contextFailure(expected, 'clock'); return Promise.resolve(false); }
+      if (!Number.isFinite(startedAt)) startedAt = beganAt;
+      const id = ++contextSerial; contextReads++;
+      const promise = (async () => {
+        const response = await send({ protocol: CONTEXT_PROTOCOL, operation: 'read-state' });
+        if (!started || generation !== expected || !allowed()) return false;
+        if (contextActive?.id === id && contextActive.invalidated) return false;
+        try {
+          const current = now();
+          if (response?.ok !== true || Object.keys(response).some(key => !['ok', 'raw', 'actions', 'unavailable', 'observedAt'].includes(key)) ||
+            !Number.isFinite(beganAt) || !Number.isFinite(current) || !Number.isFinite(response.observedAt) ||
+            response.observedAt < beganAt || response.observedAt > current || current - response.observedAt > TTL ||
+            typeof response.unavailable !== 'boolean' || response.unavailable && response.raw !== null ||
+            ![response.raw, response.actions].every(value => value === null || typeof value === 'string' && value.length <= MAX_RAW)) throw Error('response');
+          const validator = createState({ origin: getOrigin(), now });
+          if (response.raw !== null && !validator.mergeContextLedger(response.raw) ||
+            response.actions !== null && !validator.mergeLedger(response.actions)) throw Error('response');
+          if (!started || generation !== expected || !allowed()) return false;
+          try { restoreContext(response.raw, { actions: response.actions, unavailable: response.unavailable }); }
+          catch (_) { contextFailure(expected, 'restore'); return false; }
+          return true;
+        } catch (_) { contextFailure(expected, 'response'); return false; }
+      })().finally(() => {
+        contextReads--;
+        if (contextActive?.id === id) {
+          contextActive = null;
+          if (contextAgain) { contextAgain = false; if (started) void refreshContext(); }
+        }
+      });
+      contextActive = { id, promise, invalidated: false }; return promise;
     }
     async function flush() {
       if (!started || writing || writes >= 16 || !queued || !allowed()) return;
@@ -651,20 +720,24 @@
     }
     function start() {
       if (started || !allowed()) return;
-      started = true; generation++; startedAt = now();
+      started = true; generation++;
+      if (typeof restoreContext === 'function') {
+        try { startedAt = now(); } catch (_) { startedAt = NaN; }
+      } else startedAt = now();
       const expected = generation;
       try {
         event = getChanges(); listener = (changes, area) => changed(changes, area, expected);
         if (event?.addListener) event.addListener(listener); else { event = null; listener = null; fail('subscription'); }
       } catch (_) { event = null; listener = null; fail('subscription'); }
-      return readLatest();
+      return typeof restoreContext === 'function' ? refreshContext() : readLatest();
     }
     function stop() {
       started = false; generation++; queued = null; readAgain = false;
+      contextActive = null; contextAgain = false;
       try { if (listener) event?.removeListener?.(listener); } catch (_) { fail('cleanup'); }
       event = null; listener = null;
     }
-    return Object.freeze({ start, stop, publish, publishContext, receiveReceipt });
+    return Object.freeze({ start, stop, publish, publishContext, receiveReceipt, refreshContext });
   }
   globalThis.BosunHelperNoteLedger = Object.freeze({ createStore, createClient, createActionStore, createCausalStore, createActionClient,
     KEY, PROTOCOL, MAX_RAW, ACTION_KEY, ACTION_PROTOCOL, ACTION_STORAGE_LIMIT, CONTEXT_PROTOCOL, MAX_CONTEXT_WINDOWS });

@@ -150,6 +150,17 @@ async function workerCases() {
     { protocol: contextProtocol, operation: 'write', raw: contextRaw, resolved: null }
   ]) assert.equal((await invoke(message)).ok, false);
   assert.equal(JSON.parse((await invoke({ protocol: contextProtocol, operation: 'read' })).raw).version, 1);
+  const stateRead = await invoke({ protocol: contextProtocol, operation: 'read-state' });
+  assert.equal(stateRead.ok, true, 'Worker rejected the atomic startup state read');
+  assert.equal(stateRead.unavailable, false);
+  assert.equal(stateRead.raw, (await invoke({ protocol: contextProtocol, operation: 'read' })).raw);
+  assert.equal(typeof stateRead.actions, 'string');
+  for (const message of [
+    { protocol: actionProtocol, operation: 'read-state' },
+    { protocol: contextProtocol, operation: 'read-state', raw: contextRaw },
+    { protocol: contextProtocol, operation: 'read-state', startedAt: 0 },
+    { protocol: contextProtocol, operation: 'read-state', resolved: action }
+  ]) assert.equal((await invoke(message)).ok, false, 'Invalid startup read bypassed sender/schema validation');
   const contextAt = JSON.parse(contextRaw).observedAt;
   const earlier = await invoke({ protocol: contextProtocol, operation: 'read-before', startedAt: contextAt });
   assert.equal(earlier.ok, true);
@@ -238,6 +249,74 @@ async function actionStoreCases() {
   assert.equal((await blocked.request(origin)).reason, 'busy');
   for (let i = 0; i < 16; i++) { release(null); await settle(); }
   await Promise.all(requests);
+}
+async function startupContextClientCases() {
+  const calls = [], restored = [], failures = [], listeners = new Set();
+  const runtime = { lastError: null, sendMessage(message, callback) { calls.push({ message, callback }); } };
+  const event = { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) };
+  const client = api.createActionClient({ getRuntime: () => runtime, getChanges: () => event,
+    getOrigin: () => 'https://bosun.example.test', createState, now: () => 1000,
+    canRun: () => true, restore() { throw Error('Unpaired startup restore'); },
+    restoreContext: (raw, meta) => restored.push({ raw, ...meta }), contextFailed: () => failures.push(true) });
+  const starting = client.start();
+  assert.equal(calls[0].message.protocol, api.CONTEXT_PROTOCOL, 'Startup still read only the Native ledger');
+  assert.equal(calls[0].message.operation, 'read-state');
+  calls[0].callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 }); await starting;
+  assert.deepEqual(JSON.parse(JSON.stringify(restored)), [{ raw: null, actions: null, unavailable: false }]);
+  const refresh = client.refreshContext();
+  const frame = JSON.stringify({ version: 3, origin: 'https://bosun.example.test', observedAt: 100, requestStartedAt: 90,
+    conflicted: false, truncated: false, contexts: [] });
+  calls.at(-1).callback({ ok: true, raw: frame, actions: null, unavailable: false, observedAt: 1000 }); await refresh;
+  assert.equal(restored.at(-1).raw, frame);
+  const pairedActions = actionRaw(1000), pairedRead = client.refreshContext();
+  calls.at(-1).callback({ ok: true, raw: frame, actions: pairedActions, unavailable: false, observedAt: 1000 }); await pairedRead;
+  assert.equal(restored.at(-1).actions, pairedActions, 'Context/actions were not delivered as one validated snapshot');
+  for (const bad of [{ ok: 1, raw: null, actions: null, unavailable: false }, { ok: true, raw: null, actions: null },
+    { ok: true, raw: frame, actions: null, unavailable: true }, { ok: true, raw: '{invalid', actions: null, unavailable: false },
+    { ok: true, raw: frame, actions: '{invalid', unavailable: false },
+    { ok: true, raw: null, actions: null, unavailable: false, observedAt: 999 },
+    { ok: true, raw: null, actions: null, unavailable: false, observedAt: 1001 }]) {
+    const before = restored.length, failuresBefore = failures.length, task = client.refreshContext();
+    calls.at(-1).callback({ observedAt: 1000, ...bad }); await task;
+    assert.equal(restored.length, before); assert.equal(failures.length, failuresBefore + 1);
+  }
+  const old = client.refreshContext(), oldCall = calls.at(-1); client.stop();
+  const next = client.start(), newCall = calls.at(-1);
+  assert.notEqual(newCall, oldCall, 'A detached context read blocked the restored generation');
+  const beforeLate = restored.length;
+  oldCall.callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 }); await old;
+  assert.equal(restored.length, beforeLate);
+  newCall.callback({ ok: true, raw: null, actions: null, unavailable: true, observedAt: 1000 }); await next;
+  assert.equal(restored.at(-1).unavailable, true);
+  const invalidated = client.refreshContext(), firstRead = calls.at(-1), beforeInvalidated = restored.length;
+  const storageValue = { version: 2, entries: [{ origin: 'https://bosun.example.test', raw: null, history: [frame] }] };
+  [...listeners][0]({ [api.ACTION_KEY]: { newValue: storageValue } }, 'local');
+  firstRead.callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 }); await invalidated;
+  assert.equal(restored.length, beforeInvalidated, 'An invalidated startup read exposed an older empty snapshot');
+  assert.notEqual(calls.at(-1), firstRead);
+  calls.at(-1).callback({ ok: true, raw: frame, actions: null, unavailable: false, observedAt: 1000 }); await settle();
+  assert.equal(restored.at(-1).raw, frame);
+  const noChange = calls.length;
+  [...listeners][0]({ [api.ACTION_KEY]: { newValue: storageValue, oldValue: storageValue } }, 'local');
+  assert.equal(calls.length, noChange, 'An unchanged context event caused another read');
+  client.stop(); assert.equal(listeners.size, 0);
+  const pending = [], callbacks = [], beforeCapacity = calls.length;
+  for (let i = 0; i < 16; i++) { pending.push(client.start()); callbacks.push(calls.at(-1).callback); client.stop(); }
+  assert.equal(await client.start(), false); assert.equal(calls.length, beforeCapacity + 16, 'Pagehide reset the context IPC budget');
+  for (const callback of callbacks) callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 });
+  await Promise.all(pending);
+  const recovered = client.refreshContext();
+  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 });
+  assert.equal(await recovered, true); client.stop(); assert.equal(listeners.size, 0);
+  let brokenClock = true, clockFailures = 0;
+  const clockClient = api.createActionClient({ getRuntime: () => runtime, getChanges: () => event,
+    getOrigin: () => 'https://bosun.example.test', createState, canRun: () => true,
+    now: () => { if (brokenClock) throw Error('synthetic private clock'); return 1000; },
+    restoreContext() {}, contextFailed: () => clockFailures++ });
+  assert.equal(await clockClient.start(), false); assert.equal(clockFailures, 1);
+  brokenClock = false; const clockRecovery = clockClient.refreshContext();
+  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 });
+  assert.equal(await clockRecovery, true); clockClient.stop(); assert.equal(listeners.size, 0);
 }
 async function actionClientCases() {
   let clock = 1000000, run = true, validations = 0;
@@ -342,6 +421,12 @@ async function reactionContextStoreCases() {
   assert.equal(JSON.stringify(value), stable);
   clock += 600001;
   assert.equal((await restarted.request(origin, undefined, 'context')).raw, null);
+  const unavailable = await restarted.request(origin, undefined, 'context-state');
+  assert.equal(unavailable.ok, true); assert.equal(unavailable.raw, null); assert.equal(unavailable.unavailable, true);
+  assert.equal((await restarted.request(origin, 'unexpected', 'context-state')).reason, 'schema');
+  assert.equal((await restarted.request(origin, undefined, 'context-state', 0)).reason, 'schema');
+  const emptyState = await api.createCausalStore({ ...options, read: async () => undefined }).request(origin, undefined, 'context-state');
+  assert.equal(emptyState.unavailable, false, 'An empty initial store was confused with lost history');
 }
 async function causalStoreCases() {
   let value, clock = 1000000, fail = false;
@@ -756,5 +841,5 @@ async function receiptClientCases() {
   assert.equal(calls.length, whenDisabled); client.stop(); assert.equal(listeners.size, 0);
   assert.equal(JSON.stringify(errors).includes('private-value'), false);
 }
-storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(actionClientCases).then(reactionContextStoreCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(receiptClientCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
+storeCases().then(clientCases).then(workerCases).then(actionStoreCases).then(startupContextClientCases).then(actionClientCases).then(reactionContextStoreCases).then(causalStoreCases).then(nativeReceiptCases).then(nativeReceiptTimingCases).then(receiptClientCases).then(() => console.log('Note ledger tests passed (serialized receipts, action merge/watermarks, budgets/TTL, restart, sender/schema, stale clients, coalescing and errors).'))
   .catch(error => { console.error(error); process.exitCode = 1; });

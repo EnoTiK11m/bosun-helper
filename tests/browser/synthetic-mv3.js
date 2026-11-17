@@ -641,6 +641,33 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal(JSON.parse(uncertainRead.raw).version, 3);
     assert.equal(JSON.parse(uncertainRead.raw).contexts[0][4].uncertain, true, 'Real worker restart erased uncertain reaction provenance');
     assert.equal(JSON.parse(uncertainRead.actions).actions[0][8], 'absent', 'Reaction metadata overrode a native Note fence');
+    const startupTransport = await value(causalProbe.client, `(${async function () {
+      const queued = [], waiting = [], restored = [], errors = [], listeners = new Set(); let lastError = null;
+      const runtime = { get lastError() { return lastError; }, sendMessage(message, callback) {
+        chrome.runtime.sendMessage(message, response => {
+          const error = chrome.runtime.lastError;
+          queued.push(() => { lastError = error; try { callback(response); } finally { lastError = null; } });
+          waiting.splice(0).forEach(resolve => resolve());
+        });
+      } };
+      const event = { addListener(fn) { listeners.add(fn); chrome.storage.onChanged.addListener(fn); },
+        removeListener(fn) { listeners.delete(fn); chrome.storage.onChanged.removeListener(fn); } };
+      const client = BosunHelperNoteLedger.createActionClient({ getRuntime: () => runtime, getChanges: () => event,
+        getOrigin: () => location.origin, createState: options => BosunHelperNoteActionState.createNoteActionState(options),
+        canRun: () => true, restore() {}, restoreContext: (raw, metadata) => restored.push({ raw, ...metadata }),
+        reportDiagnostics: (_type, reason) => errors.push(reason) });
+      const wait = async count => { while (queued.length < count) await new Promise(resolve => waiting.push(resolve)); };
+      const first = client.start(); await wait(1); client.stop();
+      const second = client.start(); await wait(2); queued[0](); const detached = await first;
+      const beforeCurrent = restored.length; queued[1](); const applied = await second;
+      const packet = restored[0]; client.stop();
+      return { detached, beforeCurrent, applied, callbacks: restored.length, version: JSON.parse(packet.raw).version,
+        uncertain: JSON.parse(packet.raw).contexts[0][4].uncertain,
+        native: JSON.parse(packet.actions).actions[0][8], unavailable: packet.unavailable, listeners: listeners.size, errors };
+    }.toString()})()`, causalContext);
+    assert.deepEqual(startupTransport, { detached: false, beforeCurrent: 0, applied: true, callbacks: 1, version: 3,
+      uncertain: true, native: 'absent', unavailable: false, listeners: 0, errors: [] },
+    'Real startup context transport accepted a detached reply or split the context/action snapshot');
     const historical = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: stamp - 200 });
     assert.equal(historical.ok, true);
     assert.deepEqual(JSON.parse(historical.raw), JSON.parse(contextPacket(stamp - 250, stamp - 240)), 'Cold native query used post-action evidence');
