@@ -130,6 +130,43 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     globalThis.__noteGcFrame = frame;
   }.toString()})(${JSON.stringify(gcSources)}, ${JSON.stringify(setupGc.toString())})`);
   try {
+    const readiness = await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
+      const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+      const actions = BosunHelperNoteActionState.createNoteActionState({ origin: 'https://bosun.example.test', now: () => 1000,
+        getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, normalizeChildren: x => x || [] });
+      let ready = false;
+      const owner = BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions, getIdentity: data.getNoteActionIdentity,
+        readHistory: data.getNoteActionHistory, readEvidence: data.getEntityNoteEvidence, normalizeChildren: x => x || [],
+        getChildStableKey: x => 'id:' + x.State.Id, getGroupStableKey: x => 'id:' + x.State.Id,
+        getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 1000, isReactionContextReady: () => ready });
+      const note = n => ({ Type: 'Note', Time: '2026-01-01T00:00:0' + n + 'Z' });
+      const row = list => ({ AlertKey: 'synthetic.readiness{}', State: { Id: 1, Actions: list } });
+      const body = (ack, list) => ({ Groups: { NeedAck: ack ? [] : [{ Children: [row(list)] }],
+        Acknowledged: ack ? [{ Children: [row(list)] }] : [] } });
+      const meta = { completeResponse: true, requestStartedAt: 900, observedAt: 1000 };
+      const first = owner.update(body(false, [note(0)]), meta).getById('id:1').note;
+      const blockedCapture = owner.captureActionContext(), initialContext = actions.exportContextLedger();
+      ready = true;
+      const confirmed = owner.update(body(false, [note(0)]), meta).getById('id:1').note;
+      const captured = owner.captureActionContext(), saved = JSON.stringify(actions.exportContextLedger());
+      ready = false;
+      const held = owner.update(body(false, [note(0)]), meta).getById('id:1');
+      const blockedAgain = owner.captureActionContext(), unchanged = saved === JSON.stringify(actions.exportContextLedger());
+      ready = true;
+      owner.update(body(true, [note(0)]), meta); owner.update(body(false, [note(0)]), meta);
+      ready = false;
+      const pending = owner.update(body(false, [note(0), note(1)]), meta).getById('id:1');
+      ready = true;
+      const current = owner.update(body(false, [note(0), note(1)]), meta).getById('id:1');
+      ready = false;
+      const empty = owner.update({ Groups: { NeedAck: [] } }, meta).complete;
+      owner.clear();
+      return { first, blockedCapture, initialContext, confirmed, captured, held: [held.note, held.displayNote], blockedAgain,
+        unchanged, pending: [pending.note, pending.requiresReaction], current: [current.note, current.requiresReaction], empty };
+    }).toString())} + ')()')`);
+    assert.deepEqual(readiness, { first: 'unknown', blockedCapture: 0, initialContext: null, confirmed: 'present', captured: 1,
+      held: ['unknown', 'present'], blockedAgain: 0, unchanged: true, pending: ['unknown', true], current: ['present', false], empty: true },
+    'Chromium Note owner confirmed or captured state before trusted restore readiness');
     const nativeEpoch = await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
       const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
       const note = seconds => ({ Type: 'Note', Time: '2026-01-01T00:00:0' + seconds + 'Z' });

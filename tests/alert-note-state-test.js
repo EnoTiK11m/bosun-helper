@@ -23,6 +23,48 @@ assert.equal(data.rebuildAlertDataIndex(payload([child(1)]), helpers).childOldNo
   'Missing Actions was treated as confirmed absence of Note');
 
 const evidence = row => JSON.parse(JSON.stringify(data.getEntityNoteEvidence(row)));
+function testContextReadiness() {
+  let ready = false, captures = 0, throwReady = false, clears = 0;
+  const diagnostics = [];
+  const owner = context.BosunHelperAlertNoteState.createAlertNoteState({
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: value => value || [],
+    getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+    getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly,
+    getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, now: () => 1000,
+    isReactionContextReady: () => { if (throwReady) throw Error('synthetic private readiness failure'); return ready; },
+    actionState: { describe: () => null, capture: () => ++captures, clear: () => clears++ }, reportDiagnostics: (...args) => diagnostics.push(args) });
+  const note = { Type: 'Note', Time: '2026-01-01T00:00:00Z' }, newer = { ...note, Time: '2026-01-01T00:00:01Z' };
+  const body = payload([child(101, [note])]), metadata = { completeResponse: true, requestStartedAt: 900, observedAt: 1000 };
+  const initial = owner.update(body, metadata);
+  assert.equal(initial.getById('id:101').note, 'unknown', 'Startup confirmed Note before trusted context was ready');
+  assert.equal(initial.complete, false); assert.equal(initial.sourceComplete, true);
+  assert.equal(owner.captureActionContext(), 0); assert.equal(captures, 0);
+  ready = true;
+  assert.equal(owner.update(body, metadata).getById('id:101').note, 'present');
+  assert.equal(owner.captureActionContext(), 1);
+  ready = false;
+  const unavailable = owner.update(body, metadata).getById('id:101');
+  assert.equal(unavailable.note, 'unknown'); assert.equal(unavailable.displayNote, 'present');
+  throwReady = true;
+  assert.equal(owner.update(body, metadata).getById('id:101').displayNote, 'present');
+  assert.equal(owner.captureActionContext(), 0); assert.equal(captures, 1);
+  assert.ok(!JSON.stringify(diagnostics).includes('private'));
+  throwReady = false; ready = true;
+  owner.update({ Groups: { NeedAck: [], Acknowledged: body.Groups.NeedAck } }, metadata);
+  const epoch = owner.update(body, metadata).getById('id:101');
+  assert.equal(epoch.requiresReaction, true);
+  ready = false;
+  const pending = owner.update(payload([child(101, [note, newer])]), metadata).getById('id:101');
+  assert.equal(pending.note, 'unknown'); assert.equal(pending.requiresReaction, true);
+  assert.equal(pending.epochHistory, epoch.epochHistory, 'Unavailable context advanced the epoch baseline');
+  ready = true;
+  const confirmed = owner.update(payload([child(101, [note, newer])]), metadata).getById('id:101');
+  assert.equal(confirmed.note, 'present'); assert.equal(confirmed.requiresReaction, false);
+  ready = false;
+  assert.equal(owner.update({ Groups: { NeedAck: [] } }, metadata).complete, true, 'Pending context made a valid empty section incomplete');
+  owner.clear(); assert.equal(clears, 1); assert.equal(owner.captureActionContext(), 0);
+}
+testContextReadiness();
 function testOmittedActions() {
   const row = status => { const value = child(101, undefined, status); value.State.AlertKey = value.AlertKey; return value; };
   const create = () => context.BosunHelperAlertNoteState.createAlertNoteState({ readEvidence: data.getEntityNoteEvidence,

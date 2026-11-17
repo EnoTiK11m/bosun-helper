@@ -28,7 +28,7 @@
 
   function createAlertNoteState({ readEvidence, normalizeChildren, getChildStableKey, getGroupStableKey,
     getSeverity, getGroupSeverity, now = () => Date.now(), reportDiagnostics = () => {}, actionState = null,
-    getIdentity = () => null, readHistory = () => null }) {
+    getIdentity = () => null, readHistory = () => null, isReactionContextReady = () => true }) {
     let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
     let continuityView = null;
     let readErrorAt = null;
@@ -85,6 +85,11 @@
         }
       }
       const responseComplete = complete;
+      let contextReady = true;
+      if (candidates.NeedAck.size) {
+        try { contextReady = isReactionContextReady() === true; }
+        catch (_) { contextReady = false; failed('reaction-context-ready'); }
+      }
       const records = { __proto__: null, NeedAck: new Map(), Acknowledged: new Map() };
       const byEntity = { __proto__: null, NeedAck: new WeakMap(), Acknowledged: new WeakMap() }, ids = new Set();
       const counts = { warning: 0, critical: 0, unknown: 0 };
@@ -120,7 +125,7 @@
         let requiresReaction = epochPrior?.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
         let epochHistory = requiresReaction ? epochPrior ? epochPrior.epochHistory : acknowledged?.actionHistory : null;
         let epochUncertain = requiresReaction && epochPrior?.epochUncertain === true;
-        if (section === 'NeedAck' && exactIdentity && !requiresReaction &&
+        if (contextReady && section === 'NeedAck' && exactIdentity && !requiresReaction &&
           (!epochPrior || epochPrior.note === 'unknown' && epochPrior.displayNote !== 'present')) {
           try {
             const shared = actionState?.getReactionContext?.(exactIdentity);
@@ -138,7 +143,7 @@
           try { actionHistory = readHistory(first.entity, { completeResponse: responseComplete && metadata.completeResponse === true }); }
           catch (_) { failed('history'); }
         }
-        if (requiresReaction) {
+        if (requiresReaction && contextReady) {
           // Старый Note не закрывает новый эпизод NeedAck; требуется доказуемо более новый активный Note.
           const before = epochHistory, after = actionHistory;
           const a = after?.maxActive, b = before?.maxAll;
@@ -156,6 +161,8 @@
             after.timesKnown && before.timesKnown && sameHistory(after, before)) ? 'absent' : 'unknown';
         }
         if (section === 'Acknowledged' && !actionHistory?.known && epochPrior) actionHistory = epochPrior.actionHistory;
+        // До trusted restore API не подтверждает обработку и не закрывает известный эпизод.
+        if (section === 'NeedAck' && !contextReady) note = 'unknown';
         if (section !== 'Acknowledged') actionHistory = null;
         const severity = ['warning', 'critical', 'normal'].includes(first.severity) ? first.severity : 'unknown';
         const hasUserComment = note === 'present' && (reaction?.type === 'note' ? reaction.hasUserComment === true : evidence.hasUserComment === true);
@@ -258,7 +265,7 @@
     }
     function getReadStatus() { return readErrorAt !== null ? 'error' : latest ? 'observed' : restored ? 'unverified' : 'loading'; }
     function captureActionContext() {
-      try { return actionState?.capture(latestPayload, latest) || 0; }
+      try { return isReactionContextReady() === true ? actionState?.capture(latestPayload, latest) || 0 : 0; }
       catch (_) { reportDiagnostics('note-action-context-failed'); return 0; }
     }
     function clear(options) {
