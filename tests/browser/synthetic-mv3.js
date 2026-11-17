@@ -663,10 +663,11 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       const packet = restored[0]; client.stop();
       return { detached, beforeCurrent, applied, callbacks: restored.length, version: JSON.parse(packet.raw).version,
         uncertain: JSON.parse(packet.raw).contexts[0][4].uncertain,
-        native: JSON.parse(packet.actions).actions[0][8], unavailable: packet.unavailable, listeners: listeners.size, errors };
+        native: JSON.parse(packet.actions).actions[0][8], unavailable: packet.unavailable, pending: packet.pending.length,
+        listeners: listeners.size, errors };
     }.toString()})()`, causalContext);
     assert.deepEqual(startupTransport, { detached: false, beforeCurrent: 0, applied: true, callbacks: 1, version: 3,
-      uncertain: true, native: 'absent', unavailable: false, listeners: 0, errors: [] },
+      uncertain: true, native: 'absent', unavailable: false, pending: 0, listeners: 0, errors: [] },
     'Real startup context transport accepted a detached reply or split the context/action snapshot');
     const historical = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: stamp - 200 });
     assert.equal(historical.ok, true);
@@ -708,13 +709,27 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const receiptSend = message => value(receiptResolver.client, `chrome.runtime.sendMessage(${JSON.stringify(message)})`, resolverContext);
     const receiptFrame = (start, end) => JSON.stringify({ version: 1, origin: causalOrigin, requestStartedAt: start, observedAt: end,
       conflicted: false, truncated: false, contexts: [['1010', 'synthetic.cold{}', 'absent', emptyProof]] });
+    const unresolvedStartup = await value(receiptResolver.client, `(async()=>{
+      const restored=[], errors=[];
+      const client=BosunHelperNoteLedger.createActionClient({getRuntime:()=>chrome.runtime,getChanges:()=>chrome.storage.onChanged,
+        getOrigin:()=>location.origin,createState:options=>BosunHelperNoteActionState.createNoteActionState(options),canRun:()=>true,
+        restoreContext:(raw,metadata)=>restored.push({raw,...metadata}),reportDiagnostics:(_kind,reason)=>errors.push(reason)});
+      try { const applied=await client.start(); return {applied,pending:restored[0]?.pending,errors}; }
+      finally {client.stop();}
+    })()`, resolverContext);
+    assert.deepEqual(unresolvedStartup, { applied: true, pending: [receiptPacket], errors: [] },
+      'Real worker restart omitted an unresolved receipt from the atomic startup snapshot');
     assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'write', raw: receiptFrame(receiptStamp, receiptStamp + 1) })).ok, true);
+    assert.deepEqual((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'read-state' })).pending, [receiptPacket],
+      'Post-action context silently removed the unresolved receipt');
     assert.equal(JSON.parse((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'read' })).raw).actions.some(row => row[0] === '1010'), false, 'Post-action context resolved an unknown identity');
     assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'write', raw: receiptFrame(receiptStamp - 40, receiptStamp - 30) })).ok, true);
     const receiptNative = JSON.parse((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'read' })).raw).actions.find(row => row[0] === '1010');
     assert.equal(receiptNative[4], receiptPacket.source); assert.equal(receiptNative[8], 'pending');
     assert.equal(receiptNative[6], receiptPacket.startedAt); assert.equal(receiptNative[7], receiptPacket.completedAt);
     assert.equal(receiptNative[16], receiptStamp - 30);
+    assert.deepEqual((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'read-state' })).pending, [],
+      'Resolved native identity remained in the unresolved startup list');
     assert.equal((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })).accepted, 0);
     assert.equal((await receiptSend({ protocol: 'bosun-note-actions-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket), extra: true })).ok, false);
     assert.equal((await receiptSend({ protocol: 'bosun-note-context-v1', operation: 'receipt', raw: JSON.stringify(receiptPacket) })).ok, false);

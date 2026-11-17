@@ -159,6 +159,7 @@ async function workerCases() {
     { protocol: actionProtocol, operation: 'read-state' },
     { protocol: contextProtocol, operation: 'read-state', raw: contextRaw },
     { protocol: contextProtocol, operation: 'read-state', startedAt: 0 },
+    { protocol: contextProtocol, operation: 'read-state', pending: [] },
     { protocol: contextProtocol, operation: 'read-state', resolved: action }
   ]) assert.equal((await invoke(message)).ok, false, 'Invalid startup read bypassed sender/schema validation');
   const contextAt = JSON.parse(contextRaw).observedAt;
@@ -261,40 +262,60 @@ async function startupContextClientCases() {
   const starting = client.start();
   assert.equal(calls[0].message.protocol, api.CONTEXT_PROTOCOL, 'Startup still read only the Native ledger');
   assert.equal(calls[0].message.operation, 'read-state');
-  calls[0].callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 }); await starting;
-  assert.deepEqual(JSON.parse(JSON.stringify(restored)), [{ raw: null, actions: null, unavailable: false }]);
+  calls[0].callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000, pending: [] }); await starting;
+  assert.deepEqual(JSON.parse(JSON.stringify(restored)), [{ raw: null, actions: null, unavailable: false, pending: [] }]);
   const refresh = client.refreshContext();
   const frame = JSON.stringify({ version: 3, origin: 'https://bosun.example.test', observedAt: 100, requestStartedAt: 90,
     conflicted: false, truncated: false, contexts: [] });
-  calls.at(-1).callback({ ok: true, raw: frame, actions: null, unavailable: false, observedAt: 1000 }); await refresh;
+  calls.at(-1).callback({ ok: true, raw: frame, actions: null, unavailable: false, observedAt: 1000, pending: [] }); await refresh;
   assert.equal(restored.at(-1).raw, frame);
   const pairedActions = actionRaw(1000), pairedRead = client.refreshContext();
-  calls.at(-1).callback({ ok: true, raw: frame, actions: pairedActions, unavailable: false, observedAt: 1000 }); await pairedRead;
+  calls.at(-1).callback({ ok: true, raw: frame, actions: pairedActions, unavailable: false, observedAt: 1000, pending: [] }); await pairedRead;
   assert.equal(restored.at(-1).actions, pairedActions, 'Context/actions were not delivered as one validated snapshot');
+  const packet = { version: 1, source: 'a'.repeat(32), sequence: 1, type: 'note', keys: ['synthetic.pending{}'],
+    startedAt: 900, completedAt: 950 };
+  const withPending = client.refreshContext();
+  calls.at(-1).callback({ ok: true, raw: frame, actions: pairedActions, unavailable: false, observedAt: 1000, pending: [packet] });
+  assert.equal(await withPending, true);
+  assert.equal(JSON.stringify(restored.at(-1).pending), JSON.stringify([packet]));
+  assert.ok(Object.isFrozen(restored.at(-1).pending) && Object.isFrozen(restored.at(-1).pending[0]) &&
+    Object.isFrozen(restored.at(-1).pending[0].keys), 'Consumer can mutate the unresolved receipt snapshot');
+  assert.notEqual(restored.at(-1).pending[0].keys, packet.keys);
+  for (const pending of [undefined, null, {}, [packet, packet], [{ ...packet, extra: true }],
+    [{ ...packet, source: 'invalid' }], [{ ...packet, keys: [] }], [{ ...packet, keys: ['x', 'x'] }],
+    [{ ...packet, keys: Array.from({ length: 2001 }, (_, i) => 'key' + i) }], [{ ...packet, completedAt: 1001 }],
+    Array.from({ length: 17 }, (_, i) => ({ ...packet, sequence: i + 1 })),
+    Array.from({ length: 16 }, (_, i) => ({ ...packet, sequence: i + 1,
+      keys: Array.from({ length: 48 }, (_, j) => String(j) + 'x'.repeat(2000)) })),
+    [{ ...packet, keys: Array.from({ length: 2000 }, (_, i) => String(i) + 'x'.repeat(600)) }]]) {
+    const before = restored.length, task = client.refreshContext();
+    calls.at(-1).callback({ ok: true, raw: frame, actions: pairedActions, unavailable: false, observedAt: 1000, pending });
+    assert.equal(await task, false); assert.equal(restored.length, before);
+  }
   for (const bad of [{ ok: 1, raw: null, actions: null, unavailable: false }, { ok: true, raw: null, actions: null },
     { ok: true, raw: frame, actions: null, unavailable: true }, { ok: true, raw: '{invalid', actions: null, unavailable: false },
     { ok: true, raw: frame, actions: '{invalid', unavailable: false },
     { ok: true, raw: null, actions: null, unavailable: false, observedAt: 999 },
     { ok: true, raw: null, actions: null, unavailable: false, observedAt: 1001 }]) {
     const before = restored.length, failuresBefore = failures.length, task = client.refreshContext();
-    calls.at(-1).callback({ observedAt: 1000, ...bad }); await task;
+    calls.at(-1).callback({ observedAt: 1000, pending: [], ...bad }); await task;
     assert.equal(restored.length, before); assert.equal(failures.length, failuresBefore + 1);
   }
   const old = client.refreshContext(), oldCall = calls.at(-1); client.stop();
   const next = client.start(), newCall = calls.at(-1);
   assert.notEqual(newCall, oldCall, 'A detached context read blocked the restored generation');
   const beforeLate = restored.length;
-  oldCall.callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 }); await old;
+  oldCall.callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000, pending: [] }); await old;
   assert.equal(restored.length, beforeLate);
-  newCall.callback({ ok: true, raw: null, actions: null, unavailable: true, observedAt: 1000 }); await next;
+  newCall.callback({ ok: true, raw: null, actions: null, unavailable: true, observedAt: 1000, pending: [] }); await next;
   assert.equal(restored.at(-1).unavailable, true);
   const invalidated = client.refreshContext(), firstRead = calls.at(-1), beforeInvalidated = restored.length;
   const storageValue = { version: 2, entries: [{ origin: 'https://bosun.example.test', raw: null, history: [frame] }] };
   [...listeners][0]({ [api.ACTION_KEY]: { newValue: storageValue } }, 'local');
-  firstRead.callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 }); await invalidated;
+  firstRead.callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000, pending: [] }); await invalidated;
   assert.equal(restored.length, beforeInvalidated, 'An invalidated startup read exposed an older empty snapshot');
   assert.notEqual(calls.at(-1), firstRead);
-  calls.at(-1).callback({ ok: true, raw: frame, actions: null, unavailable: false, observedAt: 1000 }); await settle();
+  calls.at(-1).callback({ ok: true, raw: frame, actions: null, unavailable: false, observedAt: 1000, pending: [] }); await settle();
   assert.equal(restored.at(-1).raw, frame);
   const noChange = calls.length;
   [...listeners][0]({ [api.ACTION_KEY]: { newValue: storageValue, oldValue: storageValue } }, 'local');
@@ -303,10 +324,10 @@ async function startupContextClientCases() {
   const pending = [], callbacks = [], beforeCapacity = calls.length;
   for (let i = 0; i < 16; i++) { pending.push(client.start()); callbacks.push(calls.at(-1).callback); client.stop(); }
   assert.equal(await client.start(), false); assert.equal(calls.length, beforeCapacity + 16, 'Pagehide reset the context IPC budget');
-  for (const callback of callbacks) callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 });
+  for (const callback of callbacks) callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000, pending: [] });
   await Promise.all(pending);
   const recovered = client.refreshContext();
-  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 });
+  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000, pending: [] });
   assert.equal(await recovered, true); client.stop(); assert.equal(listeners.size, 0);
   let brokenClock = true, clockFailures = 0;
   const clockClient = api.createActionClient({ getRuntime: () => runtime, getChanges: () => event,
@@ -315,8 +336,20 @@ async function startupContextClientCases() {
     restoreContext() {}, contextFailed: () => clockFailures++ });
   assert.equal(await clockClient.start(), false); assert.equal(clockFailures, 1);
   brokenClock = false; const clockRecovery = clockClient.refreshContext();
-  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000 });
+  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 1000, pending: [] });
   assert.equal(await clockRecovery, true); clockClient.stop(); assert.equal(listeners.size, 0);
+  const ttlRestores = [], ttlClient = api.createActionClient({ getRuntime: () => runtime, getChanges: () => event,
+    getOrigin: () => 'https://bosun.example.test', createState, canRun: () => true, now: () => 700001,
+    restoreContext: (_raw, metadata) => ttlRestores.push(metadata) });
+  const expired = ttlClient.start();
+  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 700001,
+    pending: [{ ...packet, startedAt: 99999, completedAt: 100000 }] });
+  assert.equal(await expired, false); assert.equal(ttlRestores.length, 0);
+  const boundary = ttlClient.refreshContext();
+  calls.at(-1).callback({ ok: true, raw: null, actions: null, unavailable: false, observedAt: 700001,
+    pending: [{ ...packet, type: 'ack', startedAt: 100000, completedAt: 100001 }] });
+  assert.equal(await boundary, true); assert.equal(ttlRestores[0].pending[0].type, 'ack');
+  ttlClient.stop(); assert.equal(listeners.size, 0);
 }
 async function actionClientCases() {
   let clock = 1000000, run = true, validations = 0;
@@ -598,6 +631,13 @@ async function nativeReceiptCases() {
   assert.equal(admitted.ok, true); assert.equal(admitted.pending, 1); assert.equal(admitted.raw, null);
   assert.equal(value.version, 3);
   assert.equal(JSON.parse((await store.request(origin)).raw || 'null'), null, 'Unknown identity created a native fence');
+  const unresolved = await store.request(origin, undefined, 'context-state');
+  assert.deepEqual(JSON.parse(JSON.stringify(unresolved.pending)), [packet], 'Cold read omitted an unresolved native receipt');
+  const beforeReadWrites = writes;
+  assert.equal((await store.request('https://other.example.test', undefined, 'context-state')).pending.length, 0);
+  unresolved.pending[0].keys.push('synthetic.mutated{}');
+  assert.equal(JSON.stringify((await store.request(origin, undefined, 'context-state')).pending), JSON.stringify([packet]));
+  assert.equal(writes, beforeReadWrites, 'Unchanged cold reads rewrote pending receipt storage');
   const admission = value.entries[0].receipts[0].admittedAt;
   clock += 31000;
   const restarted = api.createCausalStore(options);
@@ -608,6 +648,7 @@ async function nativeReceiptCases() {
   assert.equal(row[15], 999790); assert.equal(row[16], 999795);
   assert.equal(admission, 1000000, 'Delayed resolution renewed admission time');
   assert.equal(value.entries[0].receipts, undefined);
+  assert.equal((await restarted.request(origin, undefined, 'context-state')).pending.length, 0);
   const prior = JSON.stringify(value), beforeWrites = writes;
   assert.equal((await restarted.request(origin, JSON.stringify(packet), 'receipt')).ok, false, 'An expired new admission was accepted');
   assert.equal(JSON.stringify(value), prior); assert.equal(writes, beforeWrites);
@@ -675,6 +716,9 @@ async function nativeReceiptCases() {
   await store.request(origin, fragment(0, 24), 'context');
   const partial = await store.request(origin, JSON.stringify(bulk), 'receipt');
   assert.equal(partial.accepted, 24); assert.equal(partial.pending, 24);
+  const partialRead = await api.createCausalStore(options).request(origin, undefined, 'context-state');
+  assert.equal(JSON.stringify(partialRead.pending), JSON.stringify([{ ...bulk, keys: bulk.keys.slice(24) }]),
+    'Cold read repeated resolved keys or changed the remaining receipt provenance');
   const firstRows = JSON.parse(partial.raw).actions;
   const partialSnapshot = JSON.stringify(value), firstAdmission = value.entries[0].receipts[0].admittedAt;
   // Части принадлежат исходному API-окну, а не новому времени получения сообщения.
@@ -685,6 +729,7 @@ async function nativeReceiptCases() {
   assert.equal((await api.createCausalStore(options).request(origin, missing, 'context')).ok, true);
   const allRows = JSON.parse((await store.request(origin)).raw).actions;
   assert.equal(allRows.length, 48); assert.equal(value.entries[0].receipts, undefined);
+  assert.equal((await store.request(origin, undefined, 'context-state')).pending.length, 0);
   assert.deepEqual(allRows.filter(row => Number(row[0]) <= 24), firstRows, 'Late partial replay changed already resolved identities');
   assert.equal(firstAdmission, 3000000);
 
@@ -714,6 +759,7 @@ async function nativeReceiptCases() {
   }
   value = JSON.parse(fullQueue); clock += 600001;
   assert.equal((await store.request(origin)).raw, null); assert.equal(value.entries.length, 0, 'Expired unresolved receipts were retained');
+  assert.equal((await store.request(origin, undefined, 'context-state')).pending.length, 0);
 
   value = undefined; clock = 5000000;
   for (let i = 0; i < 4; i++) assert.equal((await store.request('https://receipt' + i + '.example.test', orphan(1), 'receipt')).ok, true);
@@ -729,6 +775,13 @@ async function nativeReceiptCases() {
   const bounded = JSON.stringify(value);
   assert.equal((await store.request(origin, JSON.stringify({ ...JSON.parse(orphan(3)), keys: bigKeys }), 'receipt')).reason, 'capacity');
   assert.equal(JSON.stringify(value), bounded);
+  const largeRead = await store.request(origin, undefined, 'context-state'), delivered = [];
+  const client = api.createActionClient({ createState, now: () => clock, canRun: () => true,
+    getOrigin: () => origin, getChanges: () => ({ addListener() {}, removeListener() {} }),
+    getRuntime: () => ({ sendMessage: (_message, callback) => callback(largeRead) }),
+    restoreContext: (_raw, metadata) => delivered.push(metadata.pending) });
+  assert.equal(await client.start(), true, 'A valid near-budget backend snapshot was rejected by the client');
+  assert.equal(JSON.stringify(delivered[0]), JSON.stringify(largeRead.pending)); client.stop();
 }
 async function nativeReceiptTimingCases() {
   const origin = 'https://bosun.example.test', source = 'f'.repeat(32);

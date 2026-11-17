@@ -11,6 +11,17 @@
   const MAX_CONTEXT_WINDOWS = 8;
   const ACTION_STORAGE_LIMIT = MAX_RAW * 2 + 4096;
 
+  function validNativeReceipt(value) {
+    const fields = ['version', 'source', 'sequence', 'type', 'keys', 'startedAt', 'completedAt'];
+    return value && Object.keys(value).length === fields.length && Object.keys(value).every(key => fields.includes(key)) &&
+      value.version === 1 && typeof value.source === 'string' && /^[a-f0-9]{32}$/.test(value.source) &&
+      Number.isSafeInteger(value.sequence) && value.sequence >= 1 && ['note', 'ack'].includes(value.type) &&
+      Array.isArray(value.keys) && value.keys.length > 0 && value.keys.length <= 2000 &&
+      value.keys.every(key => typeof key === 'string' && key.length > 0 && key.length <= 2048) &&
+      new Set(value.keys).size === value.keys.length && Number.isFinite(value.startedAt) &&
+      Number.isFinite(value.completedAt) && value.startedAt >= 0 && value.completedAt >= value.startedAt;
+  }
+
   function createStore({ read, write, validate, now = () => Date.now() }) {
     let queue = Promise.resolve(), pending = 0;
     function run(operation) {
@@ -208,13 +219,8 @@
       return validator.exportContextLedger();
     }
     function receiptPacket(raw, clock, admittedAt) {
-      const value = parse(raw), fields = ['version', 'source', 'sequence', 'type', 'keys', 'startedAt', 'completedAt'];
-      if (!value || Object.keys(value).length !== fields.length || Object.keys(value).some(key => !fields.includes(key)) ||
-        value.version !== 1 || typeof value.source !== 'string' || !/^[a-f0-9]{32}$/.test(value.source) ||
-        !Number.isSafeInteger(value.sequence) || value.sequence < 1 || !['note', 'ack'].includes(value.type) ||
-        !Array.isArray(value.keys) || !value.keys.length || value.keys.length > 2000 ||
-        value.keys.some(key => typeof key !== 'string' || !key || key.length > 2048) || new Set(value.keys).size !== value.keys.length ||
-        !Number.isFinite(value.startedAt) || !Number.isFinite(value.completedAt) || value.startedAt < 0 || value.completedAt < value.startedAt ||
+      const value = parse(raw);
+      if (!validNativeReceipt(value) ||
         !Number.isFinite(admittedAt) || admittedAt < value.completedAt || admittedAt > clock) throw Error('receipt-schema');
       if (admittedAt - value.completedAt > 30000) throw Error('receipt-expired');
       return { version: 1, source: value.source, sequence: value.sequence, type: value.type, keys: value.keys,
@@ -517,7 +523,9 @@
           // Для cold native receipt подходит только окно, завершившееся до начала POST.
           const context = contextBefore(entry, beforeAt);
           return { ok: true, raw: context, actions: entry?.raw || null,
-            ...(stateRead ? { unavailable: Boolean(!context && entry?.lost), observedAt: clock } : null) };
+            ...(stateRead ? { unavailable: Boolean(!context && entry?.lost), observedAt: clock,
+              pending: (entry?.receipts || []).map(saved => ({ ...saved.packet,
+                keys: saved.remaining.map(index => saved.packet.keys[index]) })) } : null) };
         }
         return { ok: true, changed };
       }).catch(() => ({ ok: false, reason: 'storage' }));
@@ -627,16 +635,29 @@
         if (contextActive?.id === id && contextActive.invalidated) return false;
         try {
           const current = now();
-          if (response?.ok !== true || Object.keys(response).some(key => !['ok', 'raw', 'actions', 'unavailable', 'observedAt'].includes(key)) ||
+          if (response?.ok !== true || Object.keys(response).some(key => !['ok', 'raw', 'actions', 'unavailable', 'observedAt', 'pending'].includes(key)) ||
             !Number.isFinite(beganAt) || !Number.isFinite(current) || !Number.isFinite(response.observedAt) ||
             response.observedAt < beganAt || response.observedAt > current || current - response.observedAt > TTL ||
             typeof response.unavailable !== 'boolean' || response.unavailable && response.raw !== null ||
             ![response.raw, response.actions].every(value => value === null || typeof value === 'string' && value.length <= MAX_RAW)) throw Error('response');
+          if (!Array.isArray(response.pending) || response.pending.length > 16) throw Error('response');
+          const operations = new Set(); let size = 2;
+          const pending = response.pending.map(packet => {
+            if (!validNativeReceipt(packet) || packet.completedAt > response.observedAt ||
+              response.observedAt - packet.completedAt > TTL || operations.has(packet.source + ':' + packet.sequence) ||
+              packet.keys.reduce((sum, key) => sum + key.length, 0) > ACTION_STORAGE_LIMIT) throw Error('response');
+            operations.add(packet.source + ':' + packet.sequence);
+            const length = JSON.stringify(packet).length; size += length + 1;
+            if (size > ACTION_STORAGE_LIMIT) throw Error('response');
+            // Неразрешённый key не получает State.Id или положительное подтверждение действия.
+            return Object.freeze({ ...packet, keys: Object.freeze(packet.keys.slice()) });
+          });
           const validator = createState({ origin: getOrigin(), now });
           if (response.raw !== null && !validator.mergeContextLedger(response.raw) ||
             response.actions !== null && !validator.mergeLedger(response.actions)) throw Error('response');
           if (!started || generation !== expected || !allowed()) return false;
-          try { restoreContext(response.raw, { actions: response.actions, unavailable: response.unavailable }); }
+          try { restoreContext(response.raw, { actions: response.actions, unavailable: response.unavailable,
+            pending: Object.freeze(pending) }); }
           catch (_) { contextFailure(expected, 'restore'); return false; }
           return true;
         } catch (_) { contextFailure(expected, 'response'); return false; }
