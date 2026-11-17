@@ -39,7 +39,8 @@
           if (next.size >= limit) { truncated = true; continue; }
           const history = readHistory(entity, { completeResponse: true });
           const reaction = section === 'Acknowledged' ? Object.freeze({ section, history: history ?? null })
-            : record.requiresReaction === true ? Object.freeze({ section, history: copyProof(record.epochHistory ?? null) }) : null;
+            : record.requiresReaction === true ? Object.freeze({ section, history: copyProof(record.epochHistory ?? null),
+              ...(record.epochUncertain === true ? { uncertain: true } : null) }) : null;
           next.set(identity.key, Object.freeze({ id: identity.id, key: identity.key, note: record.historicalNote ?? record.note,
             history, reaction, observedAt: view.observedAt,
             requestStartedAt: Number.isFinite(view.requestStartedAt) && view.requestStartedAt >= 0 && view.requestStartedAt <= view.observedAt ? view.requestStartedAt : null }));
@@ -196,7 +197,8 @@
       return Object.freeze({ known: true, total: value.total, active: value.active, timesKnown: value.timesKnown,
         maxAll: value.maxAll && Object.freeze([...value.maxAll]), maxActive: value.maxActive && Object.freeze([...value.maxActive]) });
     }
-    const sameReaction = (a, b) => a === b || Boolean(a && b && a.section === b.section && sameHistory(a.history, b.history));
+    const sameReaction = (a, b) => a === b || Boolean(a && b && a.section === b.section && sameHistory(a.history, b.history) &&
+      (a.uncertain === true) === (b.uncertain === true));
     function getReactionContext(identity) {
       if (!validOrigin()) return null;
       const context = validIdentity(identity) && contexts.get(identity.key);
@@ -270,15 +272,19 @@
       if (!validOrigin() || !contextWindow || !Number.isFinite(current) || current < contextWindow.observedAt ||
         current - contextWindow.observedAt > contextTtlMs) return null;
       let version = 1;
-      for (const context of contexts.values()) if (!context.restored && context.reaction) { version = 2; break; }
+      for (const context of contexts.values()) if (!context.restored && context.reaction) {
+        if (context.reaction.uncertain === true) { version = 3; break; }
+        version = 2;
+      }
       const value = { version, origin, observedAt: contextWindow.observedAt,
         requestStartedAt: contextWindow.requestStartedAt, conflicted: contextWindow.conflicted, truncated: contextWindow.truncated, contexts: [] };
       let size = JSON.stringify(value).length;
       for (const context of [...contexts.values()].sort((a, b) => Number(a.id) - Number(b.id))) {
         if (context.restored) { value.truncated = true; continue; }
         const row = [context.id, context.key, context.note, copyProof(context.history ?? null)];
-        if (version === 2) row.push(!context.reaction ? null : context.reaction.section === 'Acknowledged'
-          ? { section: 'Acknowledged' } : { section: 'NeedAck', history: copyProof(context.reaction.history) });
+        if (version >= 2) row.push(!context.reaction ? null : context.reaction.section === 'Acknowledged'
+          ? { section: 'Acknowledged' } : { section: 'NeedAck', history: copyProof(context.reaction.history),
+            ...(context.reaction.uncertain === true ? { uncertain: true } : null) });
         const length = JSON.stringify(row).length + 1;
         if (size + length > MAX_CACHE_RAW) { value.truncated = true; continue; }
         value.contexts.push(row); size += length;
@@ -292,21 +298,23 @@
         const value = JSON.parse(raw), current = now();
         const fresh = clock => Number.isFinite(clock) && clock >= value.observedAt && clock - value.observedAt <= contextTtlMs;
         if (!keysOnly(value, ['version', 'origin', 'observedAt', 'requestStartedAt', 'conflicted', 'truncated', 'contexts']) ||
-          ![1, 2].includes(value.version) || value.origin !== origin || !Number.isFinite(value.observedAt) || value.observedAt < 0 ||
+          ![1, 2, 3].includes(value.version) || value.origin !== origin || !Number.isFinite(value.observedAt) || value.observedAt < 0 ||
           !Number.isFinite(value.requestStartedAt) || value.requestStartedAt < 0 || value.requestStartedAt > value.observedAt ||
           !fresh(current) || typeof value.conflicted !== 'boolean' || typeof value.truncated !== 'boolean' || !Array.isArray(value.contexts) ||
           value.contexts.length > limit || value.conflicted && (value.contexts.length !== 0 || value.truncated)) return false;
         const next = new Map(), ids = new Set();
         for (const row of value.contexts) {
-          if (!Array.isArray(row) || row.length !== (value.version === 2 ? 5 : 4)) return false;
+          if (!Array.isArray(row) || row.length !== (value.version >= 2 ? 5 : 4)) return false;
           const [id, key, note, history, reaction = null] = row;
           if (!validIdentity({ id, key }) || !['present', 'absent'].includes(note) || !validProof(history) || ids.has(id) || next.has(key)) return false;
           if (reaction !== null && (reaction?.section === 'Acknowledged' ? !keysOnly(reaction, ['section'])
-            : reaction?.section !== 'NeedAck' || !keysOnly(reaction, ['section', 'history']) || !validProof(reaction.history))) return false;
+            : reaction?.section !== 'NeedAck' || !keysOnly(reaction, value.version === 3 && reaction.uncertain === true
+              ? ['section', 'history', 'uncertain'] : ['section', 'history']) || !validProof(reaction.history))) return false;
           const proof = copyProof(history);
           ids.add(id); next.set(key, Object.freeze({ id, key, note, history: proof,
             reaction: reaction && Object.freeze({ section: reaction.section,
-              history: reaction.section === 'Acknowledged' ? proof : copyProof(reaction.history) }), observedAt: value.observedAt,
+              history: reaction.section === 'Acknowledged' ? proof : copyProof(reaction.history),
+              ...(reaction.uncertain === true ? { uncertain: true } : null) }), observedAt: value.observedAt,
             requestStartedAt: value.requestStartedAt }));
         }
         if (!fresh(now())) return false;

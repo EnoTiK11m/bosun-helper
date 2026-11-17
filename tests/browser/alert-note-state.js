@@ -193,14 +193,24 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
         const unordered = read([note(0)], 95).note;
         const old = read([note(0)], 140), repeated = read([note(0)], 140);
         const updated = read([note(0), note(1)], 140);
+        owner.clear();
+        if (!actions.mergeContextLedger(JSON.stringify({ version: 2, origin: 'https://bosun.example.test', requestStartedAt: 90,
+          observedAt: 100, conflicted: false, truncated: false, contexts: [['1', key, 'present', baseline,
+            { section: 'NeedAck', history: null }]] }))) throw Error('Missing uncertain context fixture');
+        const uncertain = read([note(0)], 140), unchanged = read([note(0)], 140);
+        owner.captureActionContext(); const saved = JSON.stringify(actions.exportContextLedger());
+        owner.clear(); if (!actions.mergeContextLedger(saved)) throw Error('Uncertain context restore failed');
+        const restored = read([note(0)], 140), recovered = read([note(0), note(1)], 140);
         results.push({ section, unordered, old: old.note, repeated: repeated.note, requires: old.requiresReaction,
-          historical: old.historicalNote, updated: updated.note });
+          historical: old.historicalNote, updated: updated.note, uncertain: uncertain.note, unchanged: unchanged.note,
+          restored: restored.note, recovery: recovered.note, schema: JSON.parse(saved).version });
         owner.clear(); if (actions.exportContextLedger() !== null) throw Error('Cold epoch cleanup failed');
       }
       return results;
     }).toString())} + ')()')`);
     assert.deepEqual(coldEpoch, ['Acknowledged', 'NeedAck'].map(section => ({ section, unordered: 'unknown',
-      old: 'absent', repeated: 'absent', requires: true, historical: 'present', updated: 'present' })),
+      old: 'absent', repeated: 'absent', requires: true, historical: 'present', updated: 'present',
+      uncertain: 'unknown', unchanged: 'unknown', restored: 'unknown', recovery: 'present', schema: 3 })),
     'A fresh Note owner must consume trusted reaction history before confirming an old Note');
     await client.send('HeapProfiler.enable');
     const collect = async () => { await client.send('HeapProfiler.collectGarbage'); await client.send('HeapProfiler.collectGarbage'); };

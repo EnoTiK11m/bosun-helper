@@ -630,6 +630,17 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const paired = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read' });
     assert.equal(JSON.parse(paired.raw).requestStartedAt, stamp - 80);
     assert.equal(JSON.parse(paired.actions).actions[0][8], 'absent', 'Restart lost atomic context/action state');
+    const uncertainContext = JSON.parse(contextPacket(stamp - 40, stamp - 30)); uncertainContext.version = 3;
+    uncertainContext.contexts[0].push({ section: 'NeedAck', history: positiveProof, uncertain: true });
+    assert.equal((await causalSend({ protocol: 'bosun-note-context-v1', operation: 'write', raw: JSON.stringify(uncertainContext) })).ok, true);
+    const uncertainWorker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) &&
+      v.runningStatus === 'running'), 'uncertain context worker before restart');
+    await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: uncertainWorker.versionId });
+    await waitFor(async () => versions.get(uncertainWorker.versionId)?.runningStatus === 'stopped', 'stopped uncertain context worker');
+    const uncertainRead = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read' });
+    assert.equal(JSON.parse(uncertainRead.raw).version, 3);
+    assert.equal(JSON.parse(uncertainRead.raw).contexts[0][4].uncertain, true, 'Real worker restart erased uncertain reaction provenance');
+    assert.equal(JSON.parse(uncertainRead.actions).actions[0][8], 'absent', 'Reaction metadata overrode a native Note fence');
     const historical = await causalSend({ protocol: 'bosun-note-context-v1', operation: 'read-before', startedAt: stamp - 200 });
     assert.equal(historical.ok, true);
     assert.deepEqual(JSON.parse(historical.raw), JSON.parse(contextPacket(stamp - 250, stamp - 240)), 'Cold native query used post-action evidence');

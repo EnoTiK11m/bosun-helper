@@ -329,6 +329,17 @@ async function reactionContextStoreCases() {
   assert.equal(target.mergeContextLedger(read.raw), true);
   assert.equal(target.getReactionContext({ id: '1', key: 'synthetic.reaction{}' }).section, 'NeedAck');
   assert.equal(target.exportLedger(), null, 'Worker reaction proof created a native Note fence');
+  const uncertain = JSON.parse(before); uncertain.version = 3; uncertain.requestStartedAt = clock - 5;
+  uncertain.observedAt = clock - 1; uncertain.contexts[0][4].uncertain = true;
+  assert.equal((await restarted.request(origin, JSON.stringify(uncertain), 'context')).ok, true);
+  const restored = await api.createCausalStore(options).request(origin, undefined, 'context');
+  assert.equal(JSON.parse(restored.raw).contexts[0][4].uncertain, true, 'Worker restart lost uncertain reaction provenance');
+  const restoredState = createState({ origin, now: () => clock });
+  assert.equal(restoredState.mergeContextLedger(restored.raw), true);
+  assert.equal(restoredState.getReactionContext({ id: '1', key: 'synthetic.reaction{}' }).uncertain, true);
+  const stable = JSON.stringify(value), bad = JSON.parse(restored.raw); bad.contexts[0][4].uncertain = false;
+  assert.equal((await restarted.request(origin, JSON.stringify(bad), 'context')).reason, 'schema');
+  assert.equal(JSON.stringify(value), stable);
   clock += 600001;
   assert.equal((await restarted.request(origin, undefined, 'context')).raw, null);
 }

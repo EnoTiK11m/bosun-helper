@@ -72,7 +72,7 @@ function create(initial = row(), options = {}) {
   assert.equal(cold.owner.getReactionContext({ ...identity, id: '2' }), null);
   assert.equal(cold.owner.hasPending(identity.id), false, 'Reaction context fabricated a native action');
   assert.equal(cold.owner.mergeContextLedger(JSON.stringify(packet)), false);
-  for (const mutate of [p => p.version = 3, p => p.contexts[0].pop(), p => p.contexts[0][4].extra = true,
+  for (const mutate of [p => p.version = 4, p => p.contexts[0].pop(), p => p.contexts[0][4].extra = true,
     p => p.contexts[0][4].section = 'Other', p => p.contexts[0][4].history.maxAll[1] = 1000000,
     p => p.contexts[0][4].history.private = 'synthetic', p => p.contexts[0][4].section = 'Acknowledged']) {
     const malformed = copy(packet); mutate(malformed);
@@ -319,6 +319,45 @@ function create(initial = row(), options = {}) {
     raw.requestStartedAt = 110; raw.observedAt = 120; raw.contexts[0][4].history = null;
     assert.equal(unknown.actions.owner.mergeContextLedger(JSON.stringify(raw)), true);
     assert.equal(unknown.read([oldNote, newerNote]).note, 'unknown', 'An unknown reaction baseline confirmed a Note');
+    assert.equal(unknown.read([oldNote, newerNote]).note, 'unknown', 'Unchanged history converted uncertainty into absence');
+    unknown.notes.captureActionContext();
+    const recovered = JSON.stringify(unknown.actions.owner.exportContextLedger());
+    assert.equal(JSON.parse(recovered).version, 3, 'Trusted context lost the uncertain baseline provenance');
+    assert.equal(JSON.parse(recovered).contexts[0][4].uncertain, true);
+    for (const mutate of [p => p.version = 4, p => p.version = 2, p => p.contexts[0][4].uncertain = false,
+      p => p.contexts[0][4].uncertain = 'true', p => p.contexts[0][4].section = 'Acknowledged',
+      p => p.contexts[0][4].extra = true]) {
+      const malformed = JSON.parse(recovered); mutate(malformed);
+      const target = create(); assert.equal(target.owner.mergeContextLedger(JSON.stringify(malformed)), false);
+      assert.equal(target.owner.getCacheRevision(), 0);
+    }
+    assert.equal(create().owner.restoreCache(recovered), false, 'Trusted reaction schema was accepted as page-writable cache');
+    const conflicted = create(); assert.equal(conflicted.owner.mergeContextLedger(recovered), true);
+    const downgraded = JSON.parse(recovered); downgraded.version = 2; delete downgraded.contexts[0][4].uncertain;
+    assert.equal(conflicted.owner.mergeContextLedger(JSON.stringify(downgraded)), true);
+    assert.equal(conflicted.owner.exportContextLedger().conflicted, true, 'Same-window replay erased uncertainty');
+    const resumed = make(section);
+    assert.equal(resumed.actions.owner.mergeContextLedger(recovered), true);
+    assert.equal(resumed.read([oldNote, newerNote], { requestStartedAt: 160, observedAt: 170 }).note, 'unknown',
+      'A restored uncertain baseline converted an existing Note into a definite negative');
+    assert.equal(resumed.read([oldNote, newerNote, note('2026-01-01T00:00:02Z')],
+      { requestStartedAt: 160, observedAt: 170 }).note, 'present');
+    assert.equal(unknown.read([oldNote, newerNote, note('2026-01-01T00:00:02Z')]).note, 'present',
+      'A new Note could never close an epoch after its history recovered');
+    assert.equal(unknown.read([oldNote, newerNote, note('2026-01-01T00:00:02Z')]).epochUncertain, undefined);
+    const partialUnknown = make(section);
+    assert.equal(partialUnknown.actions.owner.mergeContextLedger(JSON.stringify(raw)), true);
+    const partialUncertain = partialUnknown.read([oldNote], { completeResponse: false });
+    assert.equal(partialUncertain.note, 'unknown'); assert.equal(partialUncertain.epochHistory, null);
+    const missing = partialUnknown.read([]);
+    assert.equal(missing.note, 'absent', 'A full absence was mistaken for an unconfirmed Note');
+    assert.equal(partialUnknown.read([newerNote]).note, 'present');
+    const untimed = make(section), untimedRaw = JSON.parse(packet('NeedAck'));
+    untimedRaw.requestStartedAt = 110; untimedRaw.observedAt = 120;
+    untimedRaw.contexts[0][4].history = history(row([{ Type: 'Note' }]));
+    assert.equal(untimed.actions.owner.mergeContextLedger(JSON.stringify(untimedRaw)), true);
+    assert.equal(untimed.read([oldNote]).note, 'unknown');
+    assert.equal(untimed.read([oldNote, newerNote]).note, 'present', 'A recovered timestamp proof remained permanently unknown');
   }
   let throws = true, calls = 0;
   const failing = make('NeedAck', state => ({ ...state, getReactionContext(identity) {

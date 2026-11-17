@@ -119,6 +119,7 @@
         }
         let requiresReaction = epochPrior?.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
         let epochHistory = requiresReaction ? epochPrior ? epochPrior.epochHistory : acknowledged?.actionHistory : null;
+        let epochUncertain = requiresReaction && epochPrior?.epochUncertain === true;
         if (section === 'NeedAck' && exactIdentity && !requiresReaction &&
           (!epochPrior || epochPrior.note === 'unknown' && epochPrior.displayNote !== 'present')) {
           try {
@@ -127,7 +128,7 @@
               const ordered = Number.isFinite(requestStartedAt) && requestStartedAt >= 0 && requestStartedAt <= observedAt &&
                 (shared.observedAt <= requestStartedAt || shared.section === 'NeedAck' &&
                   shared.observedAt === observedAt && shared.requestStartedAt === requestStartedAt);
-              if (ordered) { requiresReaction = true; epochHistory = shared.history; }
+              if (ordered) { requiresReaction = true; epochHistory = shared.history; epochUncertain = shared.uncertain === true; }
               else note = 'unknown';
             }
           } catch (_) { failed('reaction-context'); note = 'unknown'; }
@@ -144,9 +145,15 @@
           const newNote = before?.known && after?.known && after.active > 0 &&
             (before.total === 0 || before.timesKnown && after.timesKnown && a && b &&
               (a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2])));
-          if (newNote) { requiresReaction = false; epochHistory = null; note = reaction?.type === 'note' ? reaction.note : 'present'; }
-          else note = after?.known && before?.known && (after.active === 0 || after.timesKnown && before.timesKnown &&
-            sameHistory(after, before)) ? 'absent' : 'unknown';
+          if ((!before?.known || before.total > 0 && !before.timesKnown) && after?.known &&
+            responseComplete && metadata.completeResponse === true && (after.total === 0 || after.timesKnown)) {
+            // Полный read задаёт будущую точку сравнения, но не подтверждает уже существующий Note.
+            epochHistory = after; epochUncertain = true; note = after.active === 0 ? 'absent' : 'unknown';
+          } else if (newNote) {
+            requiresReaction = false; epochHistory = null; epochUncertain = false;
+            note = reaction?.type === 'note' ? reaction.note : 'present';
+          } else note = after?.known && (after.active === 0 || !epochUncertain && before?.known &&
+            after.timesKnown && before.timesKnown && sameHistory(after, before)) ? 'absent' : 'unknown';
         }
         if (section === 'Acknowledged' && !actionHistory?.known && epochPrior) actionHistory = epochPrior.actionHistory;
         if (section !== 'Acknowledged') actionHistory = null;
@@ -159,12 +166,14 @@
         const record = prior && prior.note === note && prior.severity === severity &&
           prior.alertKey === alertKey && prior.displayNote === displayNote &&
           prior.requiresReaction === requiresReaction && sameHistory(prior.epochHistory, epochHistory) &&
+          (prior.epochUncertain === true) === epochUncertain &&
           sameHistory(prior.actionHistory, actionHistory) &&
           prior.hasUserComment === hasUserComment && prior.reason === reason && prior.section === first.section &&
           prior.historicalNote === historicalNote &&
           (!actionState || prior.reactionStatus === reaction?.status && prior.reactionType === reaction?.type)
           ? prior : Object.freeze({ identity, section: first.section, note, displayNote, alertKey, requiresReaction, epochHistory,
             actionHistory, severity, hasUserComment, reason, historicalNote, revision: ++revision,
+            ...(epochUncertain ? { epochUncertain: true } : null),
             ...(reaction ? { reactionStatus: reaction.status, reactionType: reaction.type } : {}) });
         records[section].set(identity, record);
         for (const member of members) byEntity[section].set(member.entity, record);
