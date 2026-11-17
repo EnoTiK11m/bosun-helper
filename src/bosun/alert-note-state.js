@@ -131,7 +131,7 @@
           const newNote = before?.known && after?.known && after.active > 0 &&
             (before.total === 0 || before.timesKnown && after.timesKnown && a && b &&
               (a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2])));
-          if (newNote) { requiresReaction = false; epochHistory = null; note = 'present'; }
+          if (newNote) { requiresReaction = false; epochHistory = null; note = reaction?.type === 'note' ? reaction.note : 'present'; }
           else note = after?.known && before?.known && (after.active === 0 || after.timesKnown && before.timesKnown &&
             sameHistory(after, before)) ? 'absent' : 'unknown';
         }

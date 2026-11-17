@@ -280,6 +280,37 @@ function create(initial = row(), options = {}) {
   notes.captureActionContext(); assert.equal(actions.owner.exportContextLedger().contexts[0][2], 'present');
 }
 {
+  const first = note('2026-01-01T00:00:00Z'), between = note('2026-01-01T00:00:01Z');
+  const final = note('2026-01-01T00:00:02Z');
+  for (const [requestStartedAt, completeResponse, expected, uncertainBaseline] of [
+    [260, true, 'absent'], [190, true, 'unknown'], [260, false, 'unknown'], [260, true, 'unknown', true]
+  ]) {
+    const actions = create();
+    const notes = context.BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions.owner,
+      getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, readEvidence: data.getEntityNoteEvidence,
+      normalizeChildren: x => x || [], getChildStableKey: x => 'id:' + x.State.Id, getGroupStableKey: x => 'id:' + x.State.Id,
+      getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+    const payload = (section, list) => ({ Groups: { NeedAck: section === 'NeedAck' ? [{ Children: [row(list)] }] : [],
+      Acknowledged: section === 'Acknowledged' ? [{ Children: [row(list)] }] : [] } });
+    notes.update(payload('Acknowledged', [first]), { completeResponse: true, observedAt: 100, requestStartedAt: 90 });
+    notes.update(payload('NeedAck', [first]), { completeResponse: true, observedAt: 150, requestStartedAt: 140 });
+    actions.capture([row([first, uncertainBaseline ? { Type: 'Note' } : between])], { observedAt: 180, requestStartedAt: 170 });
+    assert.equal(actions.owner.accept(actions.receipt()), 1);
+    const record = notes.update(payload('NeedAck', [first, between]), { completeResponse, observedAt: 280,
+      requestStartedAt, sourceVersion: 1 }).getById('id:1');
+    assert.equal(record.note, expected, 'Epoch proof bypassed the newer native Note confirmation fence');
+    assert.equal(record.requiresReaction, !completeResponse, 'Only a complete newer Note proof may close the previous Ack episode');
+    assert.equal(record.reactionStatus, !completeResponse || requestStartedAt <= 250 ? 'pending' : uncertainBaseline ? 'unverified' : 'absent');
+    if (uncertainBaseline) {
+      actions.capture([row([first, between])], { observedAt: 280, requestStartedAt: 260 });
+      assert.equal(actions.owner.accept(actions.receipt({ sequence: 2, startedAt: 285, completedAt: 286 })), 1);
+    }
+    const confirmed = notes.update(payload('NeedAck', [first, between, final]), { completeResponse: true,
+      observedAt: 300, requestStartedAt: 290, sourceVersion: 2 }).getById('id:1');
+    assert.equal(confirmed.note, 'present'); assert.equal(confirmed.reactionStatus, 'confirmed');
+  }
+}
+{
   const h = create(); assert.equal(h.capture(), 1); assert.equal(h.owner.accept(h.receipt()), 1);
   assert.equal(h.describe().status, 'absent'); assert.equal(h.describe().note, 'absent');
   assert.equal(h.describe(row([note()]), { sourceVersion: 2, requestStartedAt: 290, observedAt: 300 }).status, 'confirmed');

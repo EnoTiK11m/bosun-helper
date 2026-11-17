@@ -130,6 +130,48 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
     globalThis.__noteGcFrame = frame;
   }.toString()})(${JSON.stringify(gcSources)}, ${JSON.stringify(setupGc.toString())})`);
   try {
+    const nativeEpoch = await evaluate(client, `__noteGcFrame.contentWindow.eval('(' + ${JSON.stringify((function () {
+      const data = BosunSilenceHiderAlertsData.createAlertsData({ oldNoNoteMinutes: 0 });
+      const note = seconds => ({ Type: 'Note', Time: '2026-01-01T00:00:0' + seconds + 'Z' });
+      const row = list => ({ AlertKey: 'synthetic.epoch-native{}', State: { Id: 1, Actions: list } });
+      const result = [];
+      for (const [requestStart, uncertainBaseline] of [[190, false], [260, false], [260, true]]) {
+        const actions = BosunHelperNoteActionState.createNoteActionState({ origin: 'https://bosun.example.test', now: () => 300,
+          getIdentity: data.getNoteActionIdentity, readHistory: data.getNoteActionHistory, normalizeChildren: x => x || [] });
+        const owner = BosunHelperAlertNoteState.createAlertNoteState({ actionState: actions, getIdentity: data.getNoteActionIdentity,
+          readHistory: data.getNoteActionHistory, readEvidence: data.getEntityNoteEvidence, normalizeChildren: x => x || [],
+          getChildStableKey: x => 'id:' + x.State.Id, getGroupStableKey: x => 'id:' + x.State.Id,
+          getSeverity: () => 'warning', getGroupSeverity: () => 'warning', now: () => 300 });
+        const payload = (ack, list) => ({ Groups: { NeedAck: ack ? [] : [{ Children: [row(list)] }],
+          Acknowledged: ack ? [{ Children: [row(list)] }] : [] } });
+        owner.update(payload(true, [note(0)]), { completeResponse: true, requestStartedAt: 90, observedAt: 100 });
+        owner.update(payload(false, [note(0)]), { completeResponse: true, requestStartedAt: 140, observedAt: 150 });
+        const body = payload(false, [note(0), note(1)]);
+        actions.capture(payload(false, [note(0), uncertainBaseline ? { Type: 'Note' } : note(1)]),
+          { sourceComplete: true, requestStartedAt: 170, observedAt: 180, isCurrent: () => true,
+          get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }) });
+        if (actions.accept({ type: 'note', source: 'synthetic', sequence: 1, startedAt: 200, completedAt: 250,
+          keys: ['synthetic.epoch-native{}'] }) !== 1) throw Error('Missing native epoch fixture');
+        const pending = owner.update(body, { completeResponse: true, requestStartedAt: requestStart, observedAt: 280, sourceVersion: 1 }).getById('id:1');
+        if (uncertainBaseline) {
+          actions.capture(body, { sourceComplete: true, requestStartedAt: 260, observedAt: 280, isCurrent: () => true,
+            get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }) });
+          if (actions.accept({ type: 'note', source: 'synthetic', sequence: 2, startedAt: 285, completedAt: 286,
+            keys: ['synthetic.epoch-native{}'] }) !== 1) throw Error('Missing explicit recovery action');
+        }
+        const confirmed = owner.update(payload(false, [note(0), note(1), note(2)]),
+          { completeResponse: true, requestStartedAt: 290, observedAt: 300, sourceVersion: 2 }).getById('id:1');
+        result.push({ note: pending.note, display: pending.displayNote, status: pending.reactionStatus,
+          requiresReaction: pending.requiresReaction, confirmed: confirmed.note });
+        owner.clear(); if (actions.exportContextLedger() !== null || actions.hasPending('1')) throw Error('Native epoch cleanup failed');
+      }
+      return result;
+    }).toString())} + ')()')`);
+    assert.deepEqual(nativeEpoch, [
+      { note: 'unknown', display: 'unknown', status: 'pending', requiresReaction: false, confirmed: 'present' },
+      { note: 'absent', display: 'absent', status: 'absent', requiresReaction: false, confirmed: 'present' },
+      { note: 'unknown', display: 'unknown', status: 'unverified', requiresReaction: false, confirmed: 'present' }
+    ], 'A newer Note relative to Ack must not bypass the next native operation');
     await client.send('HeapProfiler.enable');
     const collect = async () => { await client.send('HeapProfiler.collectGarbage'); await client.send('HeapProfiler.collectGarbage'); };
     const alive = () => evaluate(client, '__noteGcFrame.contentWindow.__noteGc.refs.map(row => ({ payload: Boolean(row.payload.deref()), child: Boolean(row.child.deref()) }))');
