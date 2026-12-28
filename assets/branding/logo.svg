@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">Bosun Helper</title>
+  <desc id="desc">Графитовый щит с голубой линией пульса</desc>
+  <defs>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#57D8EE"/>
+      <stop offset="1" stop-color="#4678DB"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#182D46"/>
+      <stop offset="1" stop-color="#0D1829"/>
+    </linearGradient>
+  </defs>
+  <path d="M128 21 222 55v69c0 52-37 90-94 111-57-21-94-59-94-111V55Z" fill="url(#fill)" stroke="url(#frame)" stroke-width="9" stroke-linejoin="round"/>
+  <path d="M128 41 202 68v56c0 42-29 74-74 93-45-19-74-51-74-93V68Z" fill="none" stroke="#30455E" stroke-width="2"/>
+  <path d="M63 130h34l15-33 22 65 19-44 10 12h30" fill="none" stroke="#65E6F3" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="193" cy="130" r="6" fill="#CBF8FC"/>
+  <path d="M107 74h42" stroke="#41607A" stroke-width="4" stroke-linecap="round"/>
+</svg>

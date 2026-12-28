@@ -1,0 +1,69 @@
+name: "Сообщить об ошибке"
+description: "Воспроизводимая ошибка Bosun Helper"
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за помощь! Используйте только синтетические или обезличенные данные.
+        Не прикладывайте токены, рабочие адреса, имена клиентов, конфигурации и необработанные логи.
+        Проблемы безопасности сообщайте по правилам [SECURITY.md](https://github.com/EnoTiK11m/bosun-helper/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: "Версия Bosun Helper"
+      placeholder: "Версия из manifest или SHA коммита"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: "Браузер и его версия"
+      placeholder: "Chrome / Edge, версия, ОС"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Где возникла ошибка?"
+      options:
+        - "Сводка и состояние алертов"
+        - "Note / Ack"
+        - "Priority и фильтры"
+        - "Уведомления и автообновление"
+        - "Grafana / PromQL"
+        - "Установка и настройки"
+        - "Другое"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: "Как воспроизвести?"
+      description: "Опишите последовательность действий и обезличенное исходное состояние."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Ожидаемое поведение"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "Фактическое поведение"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "Дополнительные сведения"
+      description: "Версия Bosun, повторяемость и безопасные примеры. Не вставляйте рабочие URL, секреты или данные инцидентов."
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: "Перед отправкой"
+      options:
+        - label: "Я проверил(а), что отчёт и вложения не содержат закрытых данных."
+          required: true

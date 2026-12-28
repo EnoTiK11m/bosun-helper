@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="300" viewBox="0 0 1120 300" role="img" aria-labelledby="title desc">
+  <title id="title">Bosun Helper</title>
+  <desc id="desc">Меньше визуального шума. Быстрее реакция на алерты.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101C2C"/>
+      <stop offset="1" stop-color="#0B1220"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#57D8EE"/>
+      <stop offset="1" stop-color="#4678DB"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#182D46"/>
+      <stop offset="1" stop-color="#0D1829"/>
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#61E0EE" stop-opacity="0"/>
+      <stop offset=".62" stop-color="#61E0EE" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#61E0EE" stop-opacity=".30"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1118" height="298" rx="25" fill="url(#bg)" stroke="#30455E" stroke-width="2"/>
+  <path d="M24 25h82M1014 25h82M24 275h82M1014 275h82" stroke="#45768D" stroke-width="2" stroke-linecap="round" opacity=".65"/>
+  <g stroke="#22344A" stroke-width="1" opacity=".6">
+    <path d="M850 42v216M910 42v216M970 42v216M1030 42v216M1090 42v216"/>
+    <path d="M810 78h280M810 126h280M810 174h280M810 222h280"/>
+  </g>
+  <path d="M786 208h44l18-22 20 24 24-48 24 35 22-14 27 33 31-76 21 51h31" fill="none" stroke="url(#fade)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(40 43) scale(.83)">
+    <path d="M128 21 222 55v69c0 52-37 90-94 111-57-21-94-59-94-111V55Z" fill="url(#shield)" stroke="url(#frame)" stroke-width="9" stroke-linejoin="round"/>
+    <path d="M128 41 202 68v56c0 42-29 74-74 93-45-19-74-51-74-93V68Z" fill="none" stroke="#30455E" stroke-width="2"/>
+    <path d="M63 130h34l15-33 22 65 19-44 10 12h30" fill="none" stroke="#65E6F3" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="193" cy="130" r="6" fill="#CBF8FC"/>
+    <path d="M107 74h42" stroke="#41607A" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <path d="M251 57v186" stroke="#2B4258" stroke-width="2"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="284" y="66" fill="#65E6F3" font-size="15" font-weight="600" letter-spacing="3">BROWSER EXTENSION  /  MONITORING</text>
+    <text x="281" y="132" fill="#F2F7FC" font-size="63" font-weight="700" letter-spacing="-1">Bosun Helper</text>
+    <text x="285" y="171" fill="#B5C9DA" font-size="23" font-weight="500">Меньше визуального шума. Быстрее реакция на алерты.</text>
+    <g font-size="14" font-weight="600" letter-spacing="1.25" fill="#C5E4F0">
+      <rect x="284" y="201" width="117" height="34" rx="8" fill="#1B2C40" stroke="#35516A"/>
+      <circle cx="300" cy="218" r="4" fill="#65E6F3"/><text x="313" y="223">BOSUN</text>
+      <rect x="412" y="201" width="135" height="34" rx="8" fill="#1B2C40" stroke="#35516A"/>
+      <circle cx="428" cy="218" r="4" fill="#65E6F3"/><text x="441" y="223">GRAFANA</text>
+      <rect x="558" y="201" width="126" height="34" rx="8" fill="#1B2C40" stroke="#35516A"/>
+      <circle cx="574" cy="218" r="4" fill="#65E6F3"/><text x="587" y="223">PROMQL</text>
+    </g>
+  </g>
+</svg>

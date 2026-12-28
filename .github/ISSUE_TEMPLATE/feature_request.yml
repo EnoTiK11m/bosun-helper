@@ -1,0 +1,39 @@
+name: "Предложить улучшение"
+description: "Идея для интерфейса, надёжности или рабочего процесса"
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Расскажите, какую задачу оператора нужно упростить.
+        Не публикуйте закрытые данные и конфигурации ваших систем.
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Какую проблему нужно решить?"
+      description: "Опишите рабочий сценарий и текущие неудобства без корпоративных данных."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Предлагаемое решение"
+      description: "Как должна вести себя функция?"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "Как понять, что улучшение работает?"
+      description: "Ожидаемый результат и важные граничные случаи."
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Альтернативы и дополнительные сведения"
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: "Перед отправкой"
+      options:
+        - label: "Я проверил(а), что предложение и вложения не содержат закрытых данных."
+          required: true
