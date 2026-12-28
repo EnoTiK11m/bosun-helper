@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const selectNativeAction = require('./harness/native-action-selection');
 
 async function countDomListeners(client, contextId) {
   const counts = {}, handles = new Set();
@@ -55,6 +56,7 @@ module.exports = async function runNoteLedgerLifecycle({ config, worker, storage
           JSON.parse(e.raw).actions?.some(r=>r[0]==='123'&&r[8]==='pending'&&r[6]>=${stamp}))){
           __bfHeld=()=>__bfOriginalSet.call(chrome.storage.local,data,callback);
         }else __bfOriginalSet.call(chrome.storage.local,data,callback);};true`);
+      await selectNativeAction(actor.client);
       await actor.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
       await actor.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
       await waitFor(() => value(worker, 'Boolean(__bfHeld)'), 'pending receipt storage write');

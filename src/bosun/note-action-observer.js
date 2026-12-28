@@ -53,15 +53,17 @@
       const raw = detailOf.call(event);
       if (typeof raw !== 'string' || raw.length > 512 * 1024) return;
       const value = JSON.parse(raw);
-      if (!value || Object.keys(value).length !== 7 || Object.keys(value).some(key =>
-        !['version', 'source', 'sequence', 'type', 'keys', 'startedAt', 'completedAt'].includes(key))) return;
-      if (value?.version !== 1 || typeof value.source !== 'string' || !/^[a-f0-9]{32}$/.test(value.source) ||
+      if (!value || Object.keys(value).length !== 8 || Object.keys(value).some(key =>
+        !['version', 'source', 'sequence', 'type', 'keys', 'ids', 'startedAt', 'completedAt'].includes(key))) return;
+      if (value.version !== 2 || typeof value.source !== 'string' || !/^[a-f0-9]{32}$/.test(value.source) ||
         !Number.isSafeInteger(value.sequence) || value.sequence < 1 || !['note', 'ack'].includes(value.type) ||
         !Array.isArray(value.keys) || !value.keys.length || value.keys.length > 2000 ||
+        !Array.isArray(value.ids) || value.ids.length !== value.keys.length ||
+        value.ids.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(value.ids).size !== value.ids.length ||
         value.keys.some(key => typeof key !== 'string' || !key || key.length > 2048) ||
         new Set(value.keys).size !== value.keys.length || !Number.isFinite(value.startedAt) ||
         !Number.isFinite(value.completedAt) || value.startedAt < 0 || value.startedAt > value.completedAt) return;
-      Object.freeze(value.keys); Object.freeze(value);
+      Object.freeze(value.keys); Object.freeze(value.ids); Object.freeze(value);
       if (consumer) deliver(value);
       else if (buffered.length < 16) {
         // document_end может ещё не наступить: identity и запись принадлежат существующему worker.

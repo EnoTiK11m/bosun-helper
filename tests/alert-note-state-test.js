@@ -16,6 +16,40 @@ const child = (id, actions, status = 'warning') => ({ Subject: 'same synthetic s
   AlertKey: 'synthetic.note{host=node-' + id + '}', State: { Id: id, CurrentStatus: status,
     ...(actions === undefined ? {} : { Actions: actions }) } });
 const payload = rows => ({ Groups: { NeedAck: [{ Subject: 'synthetic group', Children: rows }], Acknowledged: [] } });
+
+{
+  const state = context.BosunHelperAlertNoteState.createAlertNoteState({
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: children => children || [],
+    getChildStableKey: entity => 'id:' + entity.State.Id, getSeverity: () => 'warning',
+    actionState: { describe: () => null }, now: () => 1000
+  });
+  const envelope = Groups => ({ Groups, TimeAndDate: null, FailingAlerts: 0, UnclosedErrors: 0 });
+  const metadata = { completeResponse: true, requestStartedAt: 900, observedAt: 1000 };
+  const row = { AlertKey: 'synthetic.signal{}', State: {
+    Id: 41, AlertKey: 'synthetic.signal{}', CurrentStatus: 'warning',
+    Open: true, NeedAck: true, Events: [{ Status: 'warning' }]
+  } };
+  const group = { Children: [row] };
+  for (const body of [envelope({}), envelope({ NeedAck: [] }), envelope({ Acknowledged: [] }),
+    envelope({ NeedAck: [], Acknowledged: [] }), envelope({ NeedAck: [group] })]) {
+    const view = state.update(body, metadata);
+    assert.equal(view.sourceComplete, true);
+    assert.equal(view.complete, true);
+  }
+  for (const body of [envelope({ NeedAck: null }), envelope({ Acknowledged: null }), envelope({ NeedAck: {} }),
+    envelope(null), envelope(undefined), { Groups: {} }, null, { Groups: { NeedAck: [group] } },
+    envelope({ NeedAck: [{ Children: [null] }] }),
+    envelope({ NeedAck: [{ Children: [{ ...row, State: { ...row.State, Events: undefined } }] }] })]) {
+    assert.equal(state.update(body, metadata).sourceComplete, false);
+  }
+  const ambiguous = state.update(envelope({ NeedAck: [group] }), { ...metadata, completeResponse: false });
+  assert.equal(ambiguous.sourceComplete, false, 'A detached or filtered response must not prove omission');
+  assert.equal(ambiguous.getById('id:41').note, 'unknown');
+  const ackOnly = envelope({ Acknowledged: [{ Children: [{ ...row, State: { ...row.State, NeedAck: false } }] }] });
+  assert.equal(state.update(ackOnly, metadata).sourceComplete, true);
+  assert.equal(state.update(envelope({}), metadata).total, 0);
+  console.log('Snapshot completeness passed (omission, explicit empty, null, projection, provenance and last Ack/close).');
+}
 const helpers = { buildChildMarkerKeyFromData: row => 'id:' + row.State.Id,
   buildGroupMarkerKeyFromData: () => 'synthetic group', hasStrongChildMarkerIdentityFromData: () => true,
   normalizeNeedAckChildren: value => value || [], getNoteEvidence: row => data.getEntityNoteEvidence?.(row) };
@@ -61,7 +95,7 @@ function testContextReadiness() {
   const confirmed = owner.update(payload([child(101, [note, newer])]), metadata).getById('id:101');
   assert.equal(confirmed.note, 'present'); assert.equal(confirmed.requiresReaction, false);
   ready = false;
-  assert.equal(owner.update({ Groups: { NeedAck: [] } }, metadata).complete, true, 'Pending context made a valid empty section incomplete');
+  assert.equal(owner.update({ Groups: { NeedAck: [] }, TimeAndDate: null, FailingAlerts: 0, UnclosedErrors: 0 }, metadata).complete, true, 'Pending context made a valid empty section incomplete');
   owner.clear(); assert.equal(clears, 1); assert.equal(owner.captureActionContext(), 0);
 }
 testContextReadiness();
@@ -87,7 +121,7 @@ function testOmittedActions() {
     const malformedSection = owner.update({ Groups: { NeedAck: [{ Children: [value] }], Acknowledged: {} } }, { completeResponse: true });
     assert.equal(malformedSection.getById('id:101').note, 'unknown');
     assert.equal(owner.update(payload([value, value]), { completeResponse: true }).getById('id:101').note, 'unknown');
-    assert.equal(owner.update({ Groups: { NeedAck: [] } }, { completeResponse: true }).complete, true);
+    assert.equal(owner.update({ Groups: { NeedAck: [] }, TimeAndDate: null, FailingAlerts: 0, UnclosedErrors: 0 }, { completeResponse: true }).complete, true);
   }
   for (const change of [value => value.State.Actions = {}, value => value.State.Actions = [null],
     value => value.State.Actions = [{ Type: 'future-action' }], value => value.State.AlertKey = 'synthetic.other{}',
@@ -385,7 +419,7 @@ async function testNewerCrossTabDetection() {
     normalizeChildren: value => value || [], getChildStableKey: severity.needAckStableKey,
     getGroupStableKey: severity.needAckGroupStableKey, getSeverity: severity.getNeedAckSeverityBucket,
     getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly, now: () => clock });
-  const empty = { Groups: { NeedAck: [] } }; view = notes.update(empty, { sourceVersion: 1, markerGeneration: 1 });
+  const empty = { Groups: { NeedAck: [], Acknowledged: [] } }; view = notes.update(empty, { sourceVersion: 1, markerGeneration: 1 });
   const tracker = context.BosunHelperNewAlertTracker.createNewAlertTracker({
     getStorage: () => ({ get(keys, callback) { callback({ [keys[0]]: { version: 1,
       alerts: [{ id: 'id:later', severity: 'critical', detectedAt: 200 }] } }); },

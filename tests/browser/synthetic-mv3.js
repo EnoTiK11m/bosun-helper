@@ -4,6 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
+const selectNativeAction = require('./harness/native-action-selection');
 const { CdpClient } = require('./harness/cdp-client');
 const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extension');
 const { safetyTrace, checkTrace } = require('../alert-notes-test');
@@ -65,7 +66,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
     const target = await waitFor(async () => (await (await fetch(debugOrigin + '/json/list')).json()).find(item => item.id === targetId), 'target');
     const page = { targetId, client: new CdpClient(target.webSocketDebuggerUrl), contexts: new Map(), errors: [], tasks: new Set(), closed: false,
-      alertsRequests: 0, alertsReceivedAt: null };
+      alertsRequests: 0, alertsReceivedAt: null, pausedActions: new Map() };
     pages.add(page);
     const { client } = page;
     client.events.set('Runtime.executionContextCreated', [event => page.contexts.set(event.context.id, event.context)]);
@@ -89,6 +90,12 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
           if (event.request.method === 'POST' && fixtureOptions.nativeActions === true) {
             assert.equal(address.pathname, '/api/action');
             page.nativePosts = (page.nativePosts || 0) + 1;
+            const action = Object.entries(event.request.headers).find(([key]) => key.toLowerCase() === 'x-synthetic-action')?.[1];
+            if (fixtureOptions.manualActions && action !== undefined) {
+              assert.ok(['1', '2'].includes(action) && !page.pausedActions.has(action));
+              page.pausedActions.set(action, event.requestId);
+              return;
+            }
             const requestedDelay = Number(Object.entries(event.request.headers).find(([key]) => key.toLowerCase() === 'x-synthetic-delay')?.[1] || 60);
             assert.ok([60, 220].includes(requestedDelay)); await delay(requestedDelay);
             await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: 200,
@@ -107,6 +114,10 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
               return;
             }
             if (fixtureOptions.delayMs && page.alertsRequests === 1) await delay(fixtureOptions.delayMs);
+            if (fixtureOptions.holdFirstAlert && page.alertsRequests === 1) {
+              await waitFor(() => !fixtureOptions.holdFirstAlert || page.closed, 'released initial API response');
+              if (page.closed) return;
+            }
             if (fixtureOptions.holdUpdates && page.alertsRequests > 1) {
               await waitFor(async () => !fixtureOptions.holdUpdates || page.closed, 'released synthetic API update');
               if (page.closed) return;
@@ -220,7 +231,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       AlertKey: 'synthetic.alert{site=example}', Subject: 'synthetic child', Ago: new Date(Date.now() - 60000).toISOString(),
       State: { Id: 123, AlertKey: 'synthetic.alert{site=example}', CurrentStatus: 'warning', Actions: [] }
     }] }], Acknowledged: [] } };
-    const slow = await createPage(`https://${CONFIG.bosunHosts[0]}/?slow-prime=1`, true, { delayMs: 4050, payload: slowPayload });
+    const slowOptions = { delayMs: 4050, payload: slowPayload };
+    const slow = await createPage(`https://${CONFIG.bosunHosts[0]}/?slow-prime=1`, true, slowOptions);
     await isolated(slow, slowId);
     await waitFor(async () => slow.alertsReceivedAt !== null && await value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker:not([data-note-freshness])"))'),
       'fresh slow prime marker before foreign lease expires');
@@ -243,6 +255,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       noteState: { version: 1, observedAt: cachedAt, truncated: false, entries: [['id:123', 'absent', 'warning']] } };
     await value(slow.client, `sessionStorage.setItem('bosunAlertMarkerCacheV1', ${JSON.stringify(JSON.stringify(cachedNote))})`);
     slow.alertsRequests = 0; slow.alertsReceivedAt = 0;
+    slowOptions.delayMs = 0; slowOptions.holdFirstAlert = true;
     const reloaded = slow.client.once('Page.loadEventFired'); await slow.client.send('Page.reload'); await reloaded;
     await isolated(slow, slowId);
     await waitFor(() => value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
@@ -251,6 +264,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal(await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1');
     assert.ok((await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent')).includes('состояние не проверено'));
     assert.equal(await value(slow.client, 'document.querySelectorAll(".bosun-has-note-icon").length'), 0);
+    slowOptions.holdFirstAlert = false;
     await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true && !document.querySelector("[data-note-freshness=unverified]")'),
       'native F5 fresh prime must replace the provisional cache');
     assert.equal(slow.alertsRequests, 1, 'F5 cache restoration must not add polling');
@@ -291,7 +305,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.equal(await value(unknown.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon"))'), true);
     assert.deepEqual(unknown.errors, []);
     await closePage(unknown);
-    const empty = await createPage(`https://${CONFIG.bosunHosts[0]}/?empty-note=1`, true, { payload: { Groups: { NeedAck: [] } } });
+    const empty = await createPage(`https://${CONFIG.bosunHosts[0]}/?empty-note=1`, true, { payload: { Groups: { NeedAck: [], Acknowledged: [] } } });
     await isolated(empty, slowId);
     await waitFor(() => value(empty.client, 'document.querySelector("#bosun-new-alerts-notice")?.hidden === true && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
       'Explicit empty NeedAck must not report incomplete data');
@@ -325,12 +339,14 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const worker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'running ledger worker');
     await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: worker.versionId });
     await waitFor(async () => versions.get(worker.versionId)?.runningStatus === 'stopped', 'stopped ledger worker');
-    const ledgerReader = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-reader=1`, true, { delayMs: 4050, payload: ledgerPayload });
+    const ledgerReaderOptions = { holdFirstAlert: true, payload: ledgerPayload };
+    const ledgerReader = await createPage(`https://${CONFIG.bosunHosts[0]}/?ledger-reader=1`, true, ledgerReaderOptions);
     const ledgerContext = await isolated(ledgerReader, ledgerId);
     await waitFor(() => value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice")?.textContent.includes("Warn: 1")'),
       'cold tab must restore the ledger after worker restart');
     assert.equal(ledgerReader.alertsReceivedAt, null, 'Ledger restore must precede the first HTTP receipt');
     assert.ok((await value(ledgerReader.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent')).includes('Warn: 1'));
+    ledgerReaderOptions.holdFirstAlert = false;
     const older = JSON.parse(persisted.raw); older.noteState.observedAt -= 1;
     const rejectedOld = await value(ledgerReader.client, `chrome.runtime.sendMessage(${JSON.stringify({ protocol: 'bosun-note-ledger-v1', operation: 'write', raw: JSON.stringify(older) })})`, ledgerContext);
     assert.equal(rejectedOld.changed, false, 'Restarted worker must reject a late older writer');
@@ -426,7 +442,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await isolated(actor, ledgerId); await isolated(peer, ledgerId);
     for (const tab of [actor, peer]) await waitFor(() => value(tab.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon:not([data-note-freshness])"))'),
       'native action baseline before SPA route');
-    await value(actor.client, `history.pushState({},'', '/action?type=Note');document.body.appendChild(document.createElement('div'));true`);
+    await selectNativeAction(actor.client);
     await waitFor(() => value(actor.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")?.contexts?.length>0'), 'production context capture on action route');
     // Pending проверяется до разрешённого немедленного отрицательного ответа следующего API-read.
     actionOptions.holdUpdates = true;
@@ -461,11 +477,13 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const actionWorker = await waitFor(async () => [...versions.values()].find(v => v.scriptURL?.includes(ledgerId) && v.runningStatus === 'running'), 'action worker before restart');
     await ledgerStorage.client.send('ServiceWorker.stopWorker', { versionId: actionWorker.versionId });
     await waitFor(async () => versions.get(actionWorker.versionId)?.runningStatus === 'stopped', 'stopped action worker');
-    const cold = await createPage(`https://${CONFIG.bosunHosts[0]}/?action-cold=1`, true, { ...actionOptions, delayMs: 4050 });
+    const coldOptions = { ...actionOptions, holdFirstAlert: true, manualActions: true };
+    const cold = await createPage(`https://${CONFIG.bosunHosts[0]}/?action-cold=1`, true, coldOptions);
     const coldContext = await isolated(cold, ledgerId);
     await waitFor(() => value(cold.client, 'Boolean(document.querySelector("#native-child .bosun-old-no-note-icon[data-note-freshness=unverified]"))'),
       'cold action ledger must not authenticate a cached Note before a real response');
     assert.equal(cold.alertsReceivedAt, null);
+    coldOptions.holdFirstAlert = false;
     await waitFor(() => value(cold.client, 'Boolean(document.querySelector("#native-child .bosun-has-note-icon:not([data-note-reaction=pending])"))'),
       'a fresh response must use the trusted restored baseline without another poll', 10000);
     const coldDocument = await value(cold.client, '__bosunMv3Probe.id', coldContext), coldListeners = await value(cold.client, '__bosunMv3Probe.listeners()', coldContext);
@@ -477,25 +495,60 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const backContext = await isolated(cold, ledgerId);
     assert.equal(await value(cold.client, '__bosunMv3Probe.id', backContext), coldDocument);
     await waitFor(async () => await value(cold.client, '__bosunMv3Probe.listeners()', backContext) === coldListeners, 'action ledger listener cleanup/resume');
-    await value(cold.client, `history.pushState({},'', '/action?type=Note');document.body.appendChild(document.createElement('div'));true`);
+    await selectNativeAction(cold.client);
     await waitFor(() => value(cold.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")?.contexts?.length>0'), 'post-BFCache native context');
+    await value(cold.client, `(() => {
+      globalThis.__pairReceipts = [];
+      window.addEventListener('bosun-helper-note-action-result-v1', event => __pairReceipts.push(JSON.parse(event.detail)));
+      return true;
+    })()`, backContext);
     await value(cold.client, `(() => {globalThis.__nativeRequests=[];globalThis.__nativeCompleted=[];
       const button=document.createElement('button');button.id='native-two';button.textContent='Send concurrent synthetic Notes';
       button.style.cssText='position:fixed;left:10px;top:10px;width:180px;height:40px;z-index:2147483647';
-      button.onclick=()=>{for(const ms of [220,60]){const request=new XMLHttpRequest();request.open('POST','/api/action',true);
-        __nativeRequests.push(request);request.onloadend=event=>{if(event.isTrusted)__nativeCompleted.push([ms,request.status]);};
-        request.setRequestHeader('X-Synthetic-Delay',String(ms));request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic concurrent note'}));}};
+      button.onclick=()=>{for(const index of [1,2]){const request=new XMLHttpRequest();request.open('POST','/api/action',true);
+        __nativeRequests.push(request);request.onloadend=event=>{if(event.isTrusted)__nativeCompleted.push([index,request.status]);};
+        request.setRequestHeader('X-Synthetic-Action',String(index));request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic concurrent note'}));}};
       document.body.appendChild(button);return true;})()`);
     await cold.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
     await cold.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
+    await waitFor(() => cold.pausedActions.size === 2, 'both concurrent POSTs before either response');
+    const releaseAction = index => cold.client.send('Fetch.fulfillRequest', {
+      requestId: cold.pausedActions.get(index), responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: 'e30='
+    });
+    const readFence = () => value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>{const row=JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0];return {source:row[4],sequence:row[5],completed:row[7],floor:row[17],status:row[8]};})');
+    await releaseAction('2');
+    const beforeLateReply = await waitFor(async () => {
+      const newest = await value(cold.client, '__pairReceipts[0]', backContext);
+      if (!newest) return null;
+      assert.equal(newest.sequence, 2);
+      const fence = await readFence();
+      return fence.source === newest.source && fence.sequence === 2 && fence.completed === newest.completedAt && fence;
+    }, 'newest native receipt persisted before releasing the older request');
+    assert.equal(beforeLateReply.status, 'pending');
+    await releaseAction('1');
     await waitFor(() => value(cold.client, '__nativeCompleted.length===2'), 'both app-owned native XHR completions');
-    assert.deepEqual(await value(cold.client, '__nativeCompleted.map(row=>row[1])'), [200, 200]);
+    assert.deepEqual(await value(cold.client, '__nativeCompleted'), [[2, 200], [1, 200]]);
+    const receipts = await waitFor(async () => {
+      const seen = await value(cold.client, '__pairReceipts', backContext);
+      return seen.length === 2 && seen;
+    }, 'both trusted Note receipts');
+    const [newest, late] = receipts;
+    assert.equal(late.source, newest.source);
+    assert.equal(late.sequence, 1);
+    assert.ok(late.completedAt >= newest.completedAt);
+    assert.ok(late.completedAt > beforeLateReply.floor);
     try {
-      await waitFor(() => value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>{const row=JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0];return row[5]===2&&row[17]>row[7];})'),
-        'late earlier native completion must raise the newest fence floor');
+      const afterLateReply = await waitFor(async () => {
+        const fence = await readFence();
+        return fence.source === newest.source && fence.sequence === 2 && fence.completed === newest.completedAt &&
+          fence.floor === late.completedAt && fence;
+      }, 'late earlier native completion must raise the newest fence floor');
+      assert.equal(afterLateReply.status, 'pending');
     } catch (error) {
-      const state = await value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>{const row=JSON.parse(v.bosunNoteActionsV1.entries[0].raw).actions[0];return {sequence:row[5],completed:row[7],floor:row[17],status:row[8]};})');
-      throw Error(error.message + JSON.stringify({ posts: cold.nativePosts || 0, state, completed: await value(cold.client, '__nativeCompleted') }));
+      const state = await value(ledgerStorage.client, 'chrome.storage.local.get("bosunNoteActionsV1").then(v=>v.bosunNoteActionsV1)');
+      const local = await value(cold.client, 'JSON.parse(sessionStorage.getItem("bosunNoteActionStateV1")||"null")');
+      throw Error(error.message + JSON.stringify({ posts: cold.nativePosts, beforeLateReply, receipts, state, local }));
     }
     assert.equal(cold.nativePosts, 2, 'Concurrent native actions were resent');
     await value(cold.client, `history.pushState({},'', '/');document.body.appendChild(document.createElement('div'));true`);
@@ -546,6 +599,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
       button.onclick=()=>{const request=new XMLHttpRequest();request.open('POST','/api/action',true);
         request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic note'}));};
       document.body.appendChild(button);return true;})()`);
+    await selectNativeAction(rootActor.client);
     await rootActor.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
     await rootActor.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
     await waitFor(() => value(rootWorkerClient, 'Boolean(globalThis.__rootHeldWrite)'), 'cold root receipt before storage commit');
@@ -578,6 +632,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
           request.send(JSON.stringify({Type:'Note',Keys:['synthetic.alert{site=example}'],Message:'synthetic early note'}));};
         document.body.appendChild(button);true`);
       const earlyStamp = Date.now();
+      await selectNativeAction(earlyPage.client);
       await earlyPage.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
       await earlyPage.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
       await waitFor(() => value(earlyPage.client, '__earlyDone'), 'early trusted native XHR');
@@ -684,7 +739,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.deepEqual(causalProbe.errors, []); await closePage(causalProbe);
     const receiptPage = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=Note&receipt-close=1`);
     const receiptContext = await isolated(receiptPage, ledgerId), receiptStamp = Date.now();
-    const receiptPacket = { version: 1, source: 'd'.repeat(32), sequence: 1, type: 'note', keys: ['synthetic.cold{}'],
+    const receiptPacket = { version: 2, source: 'd'.repeat(32), sequence: 1, type: 'note', ids: [1010], keys: ['synthetic.cold{}'],
       startedAt: receiptStamp - 20, completedAt: receiptStamp - 10 };
     const receiptTarget = await waitFor(async () => (await (await fetch(debugOrigin + '/json/list')).json()).find(target =>
       target.type === 'service_worker' && target.url.includes(ledgerId)), 'receipt worker target');
@@ -746,7 +801,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
         const frame=JSON.stringify({version:1,origin:location.origin,requestStartedAt:stamp-2,observedAt:stamp-1,
           conflicted:false,truncated:false,contexts:[['2020','synthetic.transport{}','absent',proof]]});
         const published=await client.publishContext(frame), completedAt=Date.now();
-        const packet={version:1,source:'9'.repeat(32),sequence:1,type:'note',keys:['synthetic.transport{}'],startedAt:completedAt,completedAt};
+        const packet={version:2,source:'9'.repeat(32),sequence:1,type:'note',ids:[2020],keys:['synthetic.transport{}'],startedAt:completedAt,completedAt};
         const local=createState({origin:location.origin}); local.mergeContextLedger(frame); local.accept(packet);
         const received=await client.receiveReceipt(JSON.stringify(packet),JSON.stringify(local.exportLedger()));
         const own=restored.filter(item=>JSON.parse(item.raw).actions.some(row=>row[4]===packet.source));

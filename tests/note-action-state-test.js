@@ -51,7 +51,7 @@ function create(initial = row(), options = {}) {
   } }, { observedAt: 100, sourceComplete: true, isCurrent: () => true,
     get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }), ...more });
   const receipt = (more = {}) => ({ type: 'note', source: 'synthetic-source', sequence: 1,
-    keys: [initial.AlertKey], startedAt: 200, completedAt: 250, ...more });
+    keys: [initial.AlertKey], ids: [initial.State.Id], startedAt: 200, completedAt: 250, ...more });
   const describe = (value = initial, more = {}, section = 'NeedAck') => owner.describe(value, section,
     data.getEntityNoteEvidence(value, { completeResponse: true }),
     { sourceComplete: true, requestStartedAt: 260, observedAt: 280, sourceVersion: 1, ...more });
@@ -515,10 +515,20 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
 {
   const h = create(row(), { limit: 2 });
   assert.equal(h.capture([row(), row([], 2, 'synthetic.other{}'), row([], 3, 'synthetic.third{}')]), 2);
-  assert.equal(h.owner.accept(h.receipt({ keys: [row().AlertKey, 'synthetic.other{}'] })), 2);
+  assert.equal(h.owner.accept(h.receipt({ keys: [row().AlertKey, 'synthetic.other{}'], ids: [1, 2] })), 2);
   assert.equal(h.owner.accept(h.receipt({ keys: [row().AlertKey, row().AlertKey] })), 0);
   h.capture([row([], 4, 'synthetic.fourth{}')]);
   assert.equal(h.owner.accept(h.receipt({ keys: ['synthetic.fourth{}'] })), 0);
+}
+for (const type of ['note', 'ack']) {
+  const a = row([], 1), b = row([], 2);
+  const h = create(a);
+  h.capture([b]);
+  assert.equal(h.owner.accept(h.receipt({ type })), 0, 'Pre-POST snapshot must not rebind A to B');
+  assert.equal(h.owner.status('2', b.AlertKey), null);
+  assert.equal(h.owner.accept(h.receipt({ type, ids: undefined })), 0, 'ID-less selection must not create a fence');
+  assert.equal(h.owner.accept(h.receipt({ type, ids: [2] })), 1, 'Explicit selection of B still works');
+  assert.equal(h.owner.status('1', a.AlertKey), null);
 }
 {
   const h = create();
@@ -546,7 +556,7 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/note-action-observer.js'), 'utf8'), isolated);
   isolated.BosunHelperNoteActionObserver.start(value => seen.push(value));
   window.dispatchEvent(new CustomEvent('bosun-helper-note-action-result-v1', { detail: JSON.stringify({
-    version: 1, type: 'note', source: 'a'.repeat(32), sequence: 1, keys: ['synthetic.note{}'], startedAt: 1, completedAt: 2
+    version: 2, ids: [1], type: 'note', source: 'a'.repeat(32), sequence: 1, keys: ['synthetic.note{}'], startedAt: 1, completedAt: 2
   }) }));
   assert.equal(seen.length, 0, 'Missing MAIN guard must not accept a forged receipt');
   isolated.BosunHelperNoteActionObserver.stop();
@@ -675,7 +685,7 @@ for (const metadata of [{ sourceComplete: false }, { requestStartedAt: undefined
   const h = create();
   const rows = Array.from({ length: 2000 }, (_, i) => row([], i + 1, 'synthetic.cache{node=' + i + ',pad=' + 'x'.repeat(1800) + '}'));
   h.capture(rows);
-  assert.equal(h.owner.accept(h.receipt({ keys: rows.map(row => row.AlertKey) })), 2000);
+  assert.equal(h.owner.accept(h.receipt({ keys: rows.map(row => row.AlertKey), ids: rows.map(row => row.State.Id) })), 2000);
   const cache = h.owner.exportCache(), raw = JSON.stringify(cache);
   assert.ok(raw.length <= context.BosunHelperNoteActionState.MAX_CACHE_RAW);
   assert.ok(cache.actions.length > 0 && cache.actions.length < 2000);
@@ -827,7 +837,7 @@ function earlyObserverHarness() {
   const isolated = vm.createContext({ window, document: { readyState: 'loading' }, CustomEvent,
     chrome: { runtime }, console: { warn: (...args) => warnings.push(args) } });
   vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/note-action-observer.js'), 'utf8'), isolated);
-  const packet = sequence => ({ version: 1, type: 'note', source: 'a'.repeat(32), sequence,
+  const packet = sequence => ({ version: 2, ids: [1], type: 'note', source: 'a'.repeat(32), sequence,
     keys: ['synthetic.early{}'], startedAt: 1, completedAt: 2 });
   return { window, calls, warnings, seen, runtime, observer: isolated.BosunHelperNoteActionObserver, packet,
     emit: value => window.dispatchEvent(new CustomEvent('bosun-helper-note-action-result-v1', { detail: JSON.stringify(value) })),

@@ -39,7 +39,7 @@ module.exports = async function runNoteActionCache({ client, readTestScript, con
       const body = { Groups: { NeedAck: [{ Subject: 'synthetic cache group', Children: [row] }], Acknowledged: [] } };
       first.hooks.applyAlertsPayload(body, { source: 'follower', fetchedAt: before, requestStartedAt: before - 10 });
       first.hooks.captureNoteActionContextForTest(); first.hooks.persistNoteActionStateToSession();
-      first.hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [row.AlertKey],
+      first.hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [row.AlertKey], ids: [row.State.Id],
         startedAt: before + 10, completedAt: before + 20 });
       first.hooks.persistNoteActionStateToSession();
       const afterPendingWrites = writes, raw = saved.get(key);
@@ -56,7 +56,7 @@ module.exports = async function runNoteActionCache({ client, readTestScript, con
       second.hooks.applyAlertsPayload(body, { source: 'follower', fetchedAt: before + 70, requestStartedAt: before + 60 });
       const unchangedWrites = writes - afterNegativeWrites;
       blocked = true;
-      second.hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 2, keys: [row.AlertKey],
+      second.hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 2, keys: [row.AlertKey], ids: [row.State.Id],
         startedAt: before + 75, completedAt: before + 80 });
       second.hooks.persistNoteActionStateToSession();
       const failedWrites = writes; blocked = false; second.hooks.persistNoteActionStateToSession();
@@ -70,7 +70,7 @@ module.exports = async function runNoteActionCache({ client, readTestScript, con
       saved.set(key, JSON.stringify(forged));
       const attacked = await frame(); attacked.hooks.restoreNoteActionStateFromSession();
       const nativeAccepted = attacked.hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic-native', sequence: 1,
-        keys: [row.AlertKey], startedAt: before + 75, completedAt: before + 80 });
+        keys: [row.AlertKey], ids: [row.State.Id], startedAt: before + 75, completedAt: before + 80 });
       const nativePending = attacked.hooks.noteActionsForTest().hasPending('1');
       const oldNote = { ...row, State: { ...row.State, Actions: [{ Type: 'Note', Time: '2026-01-01T00:00:00Z' }] } };
       attacked.hooks.applyAlertsPayload({ Groups: { NeedAck: [{ Subject: 'synthetic cache group', Children: [oldNote] }], Acknowledged: [] } },

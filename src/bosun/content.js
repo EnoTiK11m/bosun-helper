@@ -3014,7 +3014,7 @@
     globalThis.BosunHelperNoteActionObserver?.start(receipt => {
       if (startupLifecycle.destroyed || startupLifecycle.suspended || !noteActionState) return;
       const before = noteActionState.getCacheRevision(), accepted = noteActionState.accept(receipt);
-      // Отдельная страница действия не знает identity: worker разрешит receipt по контексту владельца API.
+      // Worker может дополнить выбранную identity только подходящим предшествующим снимком.
       try {
         const resolved = noteActionState.exportLedger();
         void noteActionLedgerClient?.receiveReceipt(JSON.stringify(receipt), resolved ? JSON.stringify(resolved) : undefined);

@@ -74,7 +74,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       const incompletePayload = JSON.parse(JSON.stringify(fullPayload)); incompletePayload.Groups.NeedAck.push(null);
       hooks.applyAlertsPayload(incompletePayload, { source: 'follower', fetchedAt: win.Date.now() });
       const structuralPartial = hooks.alertNoteSnapshotForTest().getById('id:3').note;
-      hooks.applyAlertsPayload({ Groups: { NeedAck: [] } }, { source: 'follower', fetchedAt: win.Date.now() });
+      hooks.applyAlertsPayload({ Groups: { NeedAck: [], Acknowledged: [] } }, { source: 'follower', fetchedAt: win.Date.now() });
       const empty = facts();
       win.history.pushState({}, '', '/action?type=note'); hooks.handleRouteChange();
       return { firstFacts, secondFacts, partial, firstReads, reads: readsBeforeFull, legacyReads, writes, requests,
@@ -159,7 +159,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
       ready = true;
       const current = owner.update(body(false, [note(0), note(1)]), meta).getById('id:1');
       ready = false;
-      const empty = owner.update({ Groups: { NeedAck: [] } }, meta).complete;
+      const empty = owner.update({ Groups: { NeedAck: [], Acknowledged: [] } }, meta).complete;
       owner.clear();
       return { first, blockedCapture, initialContext, confirmed, captured, held: [held.note, held.displayNote], blockedAgain,
         unchanged, pending: [pending.note, pending.requiresReaction], current: [current.note, current.requiresReaction], empty };
@@ -188,13 +188,13 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
           { sourceComplete: true, requestStartedAt: 170, observedAt: 180, isCurrent: () => true,
           get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }) });
         if (actions.accept({ type: 'note', source: 'synthetic', sequence: 1, startedAt: 200, completedAt: 250,
-          keys: ['synthetic.epoch-native{}'] }) !== 1) throw Error('Missing native epoch fixture');
+          keys: ['synthetic.epoch-native{}'], ids: [1] }) !== 1) throw Error('Missing native epoch fixture');
         const pending = owner.update(body, { completeResponse: true, requestStartedAt: requestStart, observedAt: 280, sourceVersion: 1 }).getById('id:1');
         if (uncertainBaseline) {
           actions.capture(body, { sourceComplete: true, requestStartedAt: 260, observedAt: 280, isCurrent: () => true,
             get: entity => data.getEntityNoteEvidence(entity, { completeResponse: true }) });
           if (actions.accept({ type: 'note', source: 'synthetic', sequence: 2, startedAt: 285, completedAt: 286,
-            keys: ['synthetic.epoch-native{}'] }) !== 1) throw Error('Missing explicit recovery action');
+            keys: ['synthetic.epoch-native{}'], ids: [1] }) !== 1) throw Error('Missing explicit recovery action');
         }
         const confirmed = owner.update(payload(false, [note(0), note(1), note(2)]),
           { completeResponse: true, requestStartedAt: 290, observedAt: 300, sourceVersion: 2 }).getById('id:1');
@@ -338,7 +338,7 @@ module.exports = async function runSharedNoteState({ client, readTestScript, con
         };
         try { if (!imported.mergeContextLedger(raw)) throw Error('Missing trusted context import'); }
         finally { JSON.parse = originalParse; }
-        actions.accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [row.AlertKey], startedAt: now - 5, completedAt: now - 1 });
+        actions.accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [row.AlertKey], ids: [row.State.Id], startedAt: now - 5, completedAt: now - 1 });
         refs.push(new WeakRef(body), new WeakRef(row), new WeakRef(row.State.Actions), new WeakRef(row.State.Actions[0]));
         globalThis.__actionGc = { owner, actions, refs, view, pinned: row.State.Actions[0], imported, parsedRefs, parsedPin };
         owner.clear({ preserveActionContext: true });

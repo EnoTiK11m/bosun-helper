@@ -132,7 +132,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
     const payload = (ids) => ({ Groups: { NeedAck: [{
       Subject: 'group',
       Children: ids.map((id) => ({ Subject: 'alert-' + id, State: { Id: id } }))
-    }] } });
+    }], Acknowledged: [] } });
     hooks.applyAlertsPayload(payload(['A']), { source: 'leader' });
     hooks.setPreference('soundEnabled', false);
     hooks.applyAlertsPayload(payload(['A', 'B']), { source: 'leader' });
@@ -205,7 +205,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
         Subject: 'synthetic-' + id,
         State: { Id: id, Actions: noted.includes(id) ? [{ Type: 'Note' }] : [] }
       }))
-    }] } });
+    }], Acknowledged: [] } });
     const frames = [];
     async function createTab(role, hidden, coordinated = true) {
       const frame = document.createElement('iframe');

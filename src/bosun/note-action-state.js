@@ -66,12 +66,15 @@
         !Number.isSafeInteger(receipt.sequence) || receipt.sequence < 1 || !Number.isFinite(receipt.startedAt) ||
         !Number.isFinite(receipt.completedAt) || receipt.startedAt < 0 || receipt.completedAt < receipt.startedAt ||
         !Number.isFinite(current) || current < receipt.completedAt || current - receipt.completedAt > 30000 ||
-        !Array.isArray(receipt.keys) || !receipt.keys.length || receipt.keys.length > limit || new Set(receipt.keys).size !== receipt.keys.length) return 0;
+        !Array.isArray(receipt.keys) || !receipt.keys.length || receipt.keys.length > limit || new Set(receipt.keys).size !== receipt.keys.length ||
+        !Array.isArray(receipt.ids) || receipt.ids.length !== receipt.keys.length ||
+        receipt.ids.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(receipt.ids).size !== receipt.ids.length) return 0;
       let accepted = 0, causalChanged = false;
-      for (const key of receipt.keys) {
+      for (const [index, key] of receipt.keys.entries()) {
         if (typeof key !== 'string') continue;
         const context = contexts.get(key);
-        if (!context || context.observedAt > receipt.startedAt || current - context.observedAt > contextTtlMs) continue;
+        if (!context || context.id !== String(receipt.ids[index]) ||
+          context.observedAt > receipt.startedAt || current - context.observedAt > contextTtlMs) continue;
         const name = pair(context.id, key), previous = actions.get(name);
         if (previous && (previous.source === receipt.source ? previous.sequence >= receipt.sequence : previous.startedAt >= receipt.startedAt)) {
           if (!previous.nativeProof || previous.source === receipt.source && previous.sequence === receipt.sequence ||

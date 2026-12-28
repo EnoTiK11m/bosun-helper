@@ -46,14 +46,28 @@
         requestStartedAt = previous.requestStartedAt;
       }
       const candidates = { __proto__: null, NeedAck: new Map(), Acknowledged: new Map() }, rawEvidence = new WeakMap();
-      const evidenceContext = Object.freeze({ completeResponse: metadata.completeResponse === true });
       const errors = {};
-      let complete = Array.isArray(payload?.Groups?.NeedAck);
+      const object = value => value && typeof value === 'object' && !Array.isArray(value);
+      const groupsEnvelope = payload?.Groups;
+      // Only a trusted, unfiltered StateGroups response can use Go's omitempty contract.
+      const emptyByOmission = metadata.completeResponse === true && object(groupsEnvelope) &&
+        (payload.TimeAndDate === null || Array.isArray(payload.TimeAndDate) && payload.TimeAndDate.every(Number.isSafeInteger)) &&
+        Number.isSafeInteger(payload.FailingAlerts) && payload.FailingAlerts >= 0 &&
+        Number.isSafeInteger(payload.UnclosedErrors) && payload.UnclosedErrors >= 0;
+      const sections = ['NeedAck', 'Acknowledged'];
+      let complete = Boolean(object(groupsEnvelope) && sections.every(section => Object.hasOwn(groupsEnvelope, section)
+        ? Array.isArray(groupsEnvelope[section]) : emptyByOmission));
+      const evidenceContext = Object.freeze({ completeResponse: complete && metadata.completeResponse === true });
       const failed = code => { complete = false; errors[code] = (errors[code] || 0) + 1; };
       if (!Number.isFinite(observedAt)) failed('clock');
-      const object = value => value && typeof value === 'object' && !Array.isArray(value);
       function add(entity, group, section, singleton) {
         if (!object(entity)) { complete = false; return; }
+        if (emptyByOmission) {
+          // MarshalGroups emits open IncidentState rows and uses Last().Time for each child.
+          const state = entity.State;
+          if (!Number.isSafeInteger(state?.Id) || state.Id < 1 || state.Open !== true ||
+            state.NeedAck !== (section === 'NeedAck') || !Array.isArray(state.Events) || !state.Events.length) failed('projected-state');
+        }
         let identity, severity = 'unknown', evidence;
         try { identity = singleton ? getGroupStableKey(entity) : getChildStableKey(entity, group); }
         catch (_) { failed('identity'); return; }
@@ -76,7 +90,8 @@
           if (!object(group)) { complete = false; continue; }
           let children;
           try {
-            if (group.Children != null && typeof group.Children !== 'object') { complete = false; continue; }
+            if (Object.hasOwn(group, 'Children') && (group.Children === null || typeof group.Children !== 'object' ||
+              emptyByOmission && !Array.isArray(group.Children))) { complete = false; continue; }
             children = normalizeChildren(group.Children);
             if (!Array.isArray(children)) { complete = false; continue; }
           } catch (_) { failed('children'); continue; }

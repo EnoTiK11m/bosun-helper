@@ -10,7 +10,14 @@
     // Оставляем достаточный запас, ограничивая рост памяти при некорректном ответе
     // сервера и пропуская обычные снимки алертов.
     const MAX_ALERTS_RESPONSE_CHARS = 64 * 1024 * 1024;
+    const ALERTS_ENDPOINT = '/api/alerts?filter=';
     const readTimings = new WeakMap();
+
+    function checkAlertsResponseUrl(url) {
+      if (url && url !== new URL(ALERTS_ENDPOINT, location.origin).href) {
+        throw new Error('Unexpected alerts response URL');
+      }
+    }
 
     function readClock() {
       try { const value = Date.now(); return Number.isFinite(value) && value >= 0 ? value : null; }
@@ -562,7 +569,7 @@
       try {
         const requestStartedAt = readClock();
         const received = payload => externalSignal?.aborted || timedOut ? payload : rememberReadTiming(payload, requestStartedAt);
-        const resp = await fetch('/api/alerts?filter=', {
+        const resp = await fetch(ALERTS_ENDPOINT, {
           method: 'GET',
           credentials: 'same-origin',
           headers: { Accept: 'application/json' },
@@ -574,6 +581,7 @@
           throw createHttpError(resp.status);
         }
 
+        checkAlertsResponseUrl(resp.url);
         ensureResponseSizeAllowed(resp.headers?.get?.('content-length'));
         if (typeof resp.text !== 'function') return received(await resp.json());
         const text = await readBoundedResponseText(resp);
@@ -624,6 +632,7 @@
           }
 
           try {
+            checkAlertsResponseUrl(xhr.responseURL);
             ensureResponseSizeAllowed(xhr.responseText.length);
             finish(resolve, JSON.parse(xhr.responseText));
           } catch (err) {
@@ -650,7 +659,7 @@
         };
 
         try {
-          xhr.open('GET', '/api/alerts?filter=', true);
+          xhr.open('GET', ALERTS_ENDPOINT, true);
           xhr.withCredentials = true;
           xhr.timeout = timeoutMs;
           xhr.setRequestHeader('Accept', 'application/json');

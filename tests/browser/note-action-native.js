@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const selectNativeAction = require('./harness/native-action-selection');
 const { CdpClient } = require('./harness/cdp-client');
 const { CONFIG, buildSyntheticExtension } = require('./harness/synthetic-extension');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -48,7 +49,7 @@ function pageCode() {
 module.exports = async function runNoteActionNative({ browserVersion, root }) {
   const browser = new CdpClient(browserVersion.webSocketDebuggerUrl), fixture = buildSyntheticExtension(root);
   const debugOrigin = 'http://' + new URL(browserVersion.webSocketDebuggerUrl).host;
-  let extension, targetId, client, notes = [], postCount = 0, alertsReads = 0;
+  let extension, targetId, client, notes = [], postCount = 0, alertsReads = 0, incidentId = 1, releaseOld;
   const contexts = new Map(), errors = [], tasks = new Set();
   try {
     extension = await browser.send('Extensions.loadUnpacked', { path: fixture.directory });
@@ -67,9 +68,10 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
         if (post) { assert.equal(url.pathname, '/api/action'); postCount++; await delay(60); }
         if (url.pathname === '/api/alerts') alertsReads++;
         const mode = Object.entries(event.request.headers).find(([key]) => key.toLowerCase() === 'x-synthetic-mode')?.[1];
+        if (post && mode === 'hold-old') await new Promise(resolve => { releaseOld = resolve; });
         const api = url.pathname.startsWith('/api/');
         const body = api ? JSON.stringify({ Groups: { NeedAck: [{ Children: [{ AlertKey: 'synthetic.note{host=node-1}',
-          State: { Id: 1, AlertKey: 'synthetic.note{host=node-1}', CurrentStatus: 'Warning', Actions: notes } }] }], Acknowledged: [] } })
+          State: { Id: incidentId, AlertKey: 'synthetic.note{host=node-1}', CurrentStatus: 'Warning', Actions: notes } }] }], Acknowledged: [] } })
           : '<!doctype html><button id="send" style="width:150px;height:40px">Send synthetic action</button><script>(' + pageCode.toString() + ')();</script>';
         try { await client.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: mode === 'failure' ? 503 : 200,
           responseHeaders: [{ name: 'Content-Type', value: api ? 'application/json' : 'text/html; charset=utf-8' },
@@ -106,6 +108,7 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
     await value(client, '__noteNative.read()', isolated);
     async function click(mode, expected, type = 'Note') {
       await value(client, `__restore?.(); __nativeMode=${JSON.stringify(mode)}; __nativeType=${JSON.stringify(type)};__nativeDone=0`);
+      await selectNativeAction(client, type.toLowerCase(), 'synthetic.note{host=node-1}', 1);
       await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 });
       await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 25, y: 25, button: 'left', clickCount: 1 });
       await waitFor(() => value(client, '__nativeDone>0'), 'native DONE');
@@ -152,8 +155,35 @@ module.exports = async function runNoteActionNative({ browserVersion, root }) {
     assert.equal((await value(client, '__noteNative.read()', isolated)).reactionStatus, 'confirmed');
     assert.equal(alertsReads, 7, 'Session restore added an independent API read');
     assert.ok(postCount >= 6); assert.deepEqual(errors, []);
+    const key = 'synthetic.note{host=node-1}';
+    const readCount = alertsReads, originalPostCount = postCount;
+    for (let iteration = 0; iteration < 20; iteration++) {
+      const type = iteration % 2 ? 'Ack' : 'Note';
+      incidentId = 100 + iteration * 2;
+      notes = [];
+      await value(client, '__noteNative.actions.clear();__noteNative.receipts.length=0;__noteNative.read()', isolated);
+      await selectNativeAction(client, type.toLowerCase(), key, incidentId - 1);
+      releaseOld = undefined;
+      await value(client, `__nativeType=${JSON.stringify(type)};__nativeMode='hold-old';document.querySelector('#send').click();true`);
+      await waitFor(() => Boolean(releaseOld), 'parked old native response');
+      await selectNativeAction(client, type.toLowerCase(), key, incidentId);
+      await value(client, "__nativeMode='success';document.querySelector('#send').click();true");
+      await waitFor(async () => await count() === 1, 'new incident native response first');
+      const signature = `JSON.stringify(__noteNative.actions.exportLedger().actions)`;
+      const before = await value(client, signature, isolated);
+      assert.deepEqual(JSON.parse(before).map(row => [row[0], row[3], row[8]]), [[String(incidentId), type.toLowerCase(), 'pending']]);
+      releaseOld(); releaseOld = undefined;
+      await waitFor(async () => await count() === 2, 'old incident native response second');
+      assert.equal(await value(client, signature, isolated), before, 'Late A result changed B or its causal floor');
+      assert.deepEqual(await value(client, '__noteNative.receipts.map(receipt=>receipt.ids[0])', isolated), [incidentId, incidentId - 1]);
+    }
+    assert.equal(postCount - originalPostCount, 40);
+    assert.equal(alertsReads - readCount, 20, 'Only explicit fixture baseline reads are allowed');
+    assert.deepEqual(errors, []);
+    console.log(`Incident identity races passed (${browserVersion.Browser}: 20 reverse responses, 10 pairs per type, exactly 40 POST and 20 explicit GET).`);
     console.log(`Native Note action contracts passed (${browserVersion.Browser}: production MAIN/ISOLATED, real XHR, pending/confirmation, old Note, replay, HTTP/abort and prototype guards).`);
   } finally {
+    releaseOld?.();
     await Promise.allSettled([...tasks]);
     if (targetId) await browser.send('Target.closeTarget', { targetId });
     client?.close();

@@ -63,7 +63,7 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
       const beforeAction = win.Date.now() - 50;
       hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction, requestStartedAt: beforeAction - 10 });
       const captured = hooks.captureNoteActionContextForTest();
-      const accepted = hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [reactionRow.AlertKey],
+      const accepted = hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 1, keys: [reactionRow.AlertKey], ids: [reactionRow.State.Id],
         startedAt: beforeAction + 5, completedAt: beforeAction + 10 });
       hooks.rebuildAlertDataIndex(data, { skipGrafanaQueryIndex: true }); hooks.applyNeedsAckMarkersFromData();
       const pending = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
@@ -77,7 +77,7 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
       hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: beforeAction + 45, requestStartedAt: beforeAction + 35 });
       const confirmed = { child: hooks.resolveChildState(child, panel), group: hooks.resolveGroupState(panel),
         pending: Boolean(child.querySelector('[data-note-reaction="pending"]')) };
-      hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 2, keys: [reactionRow.AlertKey],
+      hooks.noteActionsForTest().accept({ type: 'note', source: 'synthetic', sequence: 2, keys: [reactionRow.AlertKey], ids: [reactionRow.State.Id],
         startedAt: beforeAction + 46, completedAt: beforeAction + 47 });
       reactionRow.State.Actions.push({ Type: 'Note', Time: '2026-01-01T00:00:01.123456789Z' });
       data.Groups.Acknowledged = [{ Children: [JSON.parse(JSON.stringify(reactionRow))] }];
