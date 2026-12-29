@@ -271,8 +271,12 @@
     reportDiagnostics: (eventName, details = '') => reportDiagnostics(eventName, details),
     crossTabStorageKey: 'bosunNeedAckSoundClaimV1'
   }) || null;
+  const slaRuntimeProvider = globalThis.BosunHelperSlaRuntime;
+  const slaConfig = isConfiguredBosunHost() ? slaRuntimeProvider?.readConfig(globalThis.BosunHelperLocalConfig?.sla) : null;
+  const slaClockReader = slaConfig?.trustHttpDate ? slaRuntimeProvider.createClockReader() : null;
   const alertsDataApi = globalThis.BosunSilenceHiderAlertsData?.createAlertsData?.({
-    oldNoNoteMinutes: OLD_NO_NOTE_MINUTES
+    oldNoNoteMinutes: OLD_NO_NOTE_MINUTES,
+    ...(slaClockReader ? { slaClockReader } : {})
   }) || null;
   const priorityApi = globalThis.BosunHelperPriorityAlerts || null;
   const needAckSeverityApi = globalThis.BosunSilenceHiderNeedAckSeverity?.createNeedAckSeverity?.({
@@ -291,6 +295,20 @@
     readHistory: (entity, context) => alertsDataApi?.getNoteActionHistory?.(entity, context),
     normalizeChildren: raw => sharedUtils?.normalizeNeedAckChildren?.(raw) ?? (raw == null ? [] : Array.isArray(raw) ? raw : [raw])
   }) || null;
+  const slaRuntime = slaConfig ? slaRuntimeProvider.createSlaRuntime({
+    origin: window.location.origin,
+    config: slaConfig,
+    ...(slaClockReader ? { clockReader: slaClockReader } : {}),
+    getExactIdentity: entity => alertsDataApi?.getNoteActionIdentity?.(entity),
+    isPending: (id, key) => noteActionState?.status(id, key)?.status === 'pending',
+    canReadDetails: () => !startupLifecycle.destroyed && !startupLifecycle.suspended && isDashboardEnhancementsPage() &&
+      (!refreshCoordinatorApi || refreshCoordinatorApi.ownsCoordinatedSnapshot?.(snapshotState.latestAlertsPayload) === true),
+    publishLeaderUpdate: (data, generation) => refreshCoordinatorApi?.publishLeaderUpdate?.(data, generation),
+    withLeaderRead: async (generation, incidentId, read) => refreshCoordinatorApi
+      ? refreshCoordinatorApi.withLeaderRead(generation, incidentId, read)
+      : { accepted: true, value: await read() }
+  }) : null;
+  if (slaRuntime) globalThis.BosunHelperSlaView = slaRuntime.view;
   const alertNoteStateApi = globalThis.BosunHelperAlertNoteState?.createAlertNoteState?.({
     actionState: noteActionState,
     getIdentity: entity => alertsDataApi?.getNoteActionIdentity?.(entity),
@@ -377,6 +395,14 @@
     getSnapshotFetchedAt: payload => alertPayloadReceiptTimes.get(payload) ?? Date.now(),
     getSnapshotRequestStartedAt: payload => alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt ?? null,
     applySnapshot: (payload, metadata) => applyAlertsPayload(payload, metadata),
+    ...(slaRuntime ? {
+      getSnapshotExtensionData: payload => slaRuntime.getSnapshotExtensionData(alertsDataApi?.getReadTiming?.(payload)?.serverClock),
+      onLeaderExtensionUpdate: (data, metadata) => slaRuntime.applyLeaderExtensionUpdate(data, metadata),
+      // Скрытая вкладка получает узкий SLA-результат без запуска обновления DOM.
+      onDeferredSnapshot: (payload, metadata) => {
+        if (metadata.extensionData?.complete === true) applySlaPayload(payload, metadata, true);
+      }
+    } : {}),
     isVisible: () => document.visibilityState !== 'hidden',
     shouldRun: () => isDashboardEnhancementsPage(),
     reportDiagnostics: (eventName, details = '') => {
@@ -384,6 +410,7 @@
       if (eventName === 'refresh-coordinator-fetch-failed' || eventName === 'refresh-coordinator-peer-fetch-failed') {
         if (isDashboardEnhancementsPage()) {
           alertNoteStateApi?.markReadError();
+          slaRuntime?.markUnavailable();
           newAlertTrackerApi?.refreshPresentation();
           applyNeedsAckMarkersFromData({ preserveExistingOnNone: true });
         }
@@ -1052,6 +1079,7 @@
   }
 
   function clearAlertDerivedState() {
+    slaRuntime?.clear();
     alertMarkerCacheApi.flushPending();
     noteLedgerClient?.stop();
     invalidatePrimePresentation();
@@ -2759,6 +2787,10 @@
       entry.payload = payload;
       if (isDashboardEnhancementsPage() && snapshotState.alertsPayloadApplyVersion === entry.applyVersion &&
         entry.lifecycle === markerPresentationLifecycle && !entry.controller?.signal.aborted) {
+        // Prime уже прочитан штатным транспортом. SLA не зависит от AngularJS и выбора лидера.
+        if (slaRuntime && alertsDataApi?.getReadTiming?.(payload) && alertPayloadReceiptTimes.has(payload)) {
+          applySlaPayload(payload, { source: 'prime', fetchedAt: entry.receivedAt }, true);
+        }
         singleAlertAgeApi?.update?.(payload, { source: 'prime', fetchedAt: Date.now(), previousPayload: snapshotState.latestAlertsPayload });
         if (isFeatureEnabled('singleAlertAge')) singleAlertAgeApi?.refresh?.();
       }
@@ -2790,6 +2822,25 @@
       (!refreshCoordinatorApi || refreshCoordinatorApi.ownsSnapshot?.(payload) === true));
   }
 
+  function applySlaPayload(payload, metadata, sourceComplete) {
+    if (!slaRuntime || startupLifecycle.destroyed || startupLifecycle.suspended || !isDashboardEnhancementsPage()) return;
+    const timing = alertsDataApi?.getReadTiming?.(payload);
+    try {
+      slaRuntime.update(payload, {
+        source: metadata.source || 'direct',
+        requestStartedAt: metadata.requestStartedAt ?? timing?.requestStartedAt,
+        observedAt: metadata.fetchedAt ?? alertPayloadReceiptTimes.get(payload),
+        sourceComplete,
+        serverClock: timing?.serverClock,
+        extensionData: metadata.extensionData,
+        coordination: metadata.coordination
+      });
+    } catch (_) {
+      // Ошибка расчетного слоя не прерывает штатное обновление алертов.
+      slaRuntime.markUnavailable('unverified');
+    }
+  }
+
   function applyAlertsPayload(payload, metadata = {}) {
     if (metadata?.source === 'follower') singleAlertAgeApi?.diagnostics?.received?.(payload, 'follower');
     if (!isDashboardEnhancementsPage()) return;
@@ -2811,6 +2862,7 @@
     rebuildAlertDataIndex(payload, { noteObservedAt: alertPayloadReceiptTimes.get(payload) ??
       (Number.isFinite(metadata.fetchedAt) ? metadata.fetchedAt : Date.now()),
       noteRequestStartedAt: metadata?.requestStartedAt ?? alertsDataApi?.getReadTiming?.(payload)?.requestStartedAt });
+    if (slaRuntime) applySlaPayload(payload, metadata, getAlertNoteSnapshot(payload)?.sourceComplete === true);
     persistAlertMarkerCacheToSession();
     // Окно нового API-read — causal watermark, даже когда Note/status остались прежними.
     publishNoteContextLedger();
@@ -2860,7 +2912,8 @@
     dataRefreshInFlight = true;
     try {
       applyAlertsPayload(await consumeAlertsPayload());
-    } catch (_) {
+    } catch (error) {
+      if (error?.name !== 'AbortError') slaRuntime?.markUnavailable();
       // fetchAlertsPayload уже сообщил пользователю об ошибке.
     } finally {
       dataRefreshInFlight = false;
@@ -3048,6 +3101,7 @@
     window.addEventListener('pagehide', (event) => {
       persistNoteActionStateToSession();
       startupLifecycle.suspended = true;
+      slaRuntime?.clear();
       suspendDomObservers();
       resumeTopBarMountObserver ||= Boolean(topBarMountObserver);
       disconnectTopBarMountObserver();

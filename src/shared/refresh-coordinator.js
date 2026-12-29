@@ -7,6 +7,9 @@
       getSnapshotFetchedAt = () => Date.now(),
       getSnapshotRequestStartedAt = () => null,
       applySnapshot,
+      getSnapshotExtensionData,
+      onDeferredSnapshot,
+      onLeaderExtensionUpdate,
       isVisible = () => document.visibilityState !== 'hidden',
       reportDiagnostics = () => {},
       visiblePollMs = 6000,
@@ -35,6 +38,7 @@
     let sequence = 0;
     let lastAcceptedTerm = '';
     let lastAcceptedSequence = 0;
+    let lastAcceptedSnapshotAt = null;
     let lastSnapshot = null;
     let lastReadError = null;
     let lastSnapshotGeneration = -1;
@@ -64,6 +68,58 @@
         ? { requestStartedAt: value } : {};
     }
 
+    function coordination(snapshot) {
+      return Object.freeze({ term: snapshot.term, seq: snapshot.seq,
+        leaderTabId: snapshot.leaderTabId, fetchedAt: snapshot.fetchedAt });
+    }
+
+    function snapshotMetadata(snapshot) {
+      return getSnapshotExtensionData || onLeaderExtensionUpdate || onDeferredSnapshot
+        ? { ...readTimingMetadata(snapshot), coordination: coordination(snapshot),
+          ...(snapshot.extensionData !== undefined ? { extensionData: snapshot.extensionData } : {}) }
+        : readTimingMetadata(snapshot);
+    }
+
+    function postSnapshot(snapshot) {
+      let extensionData;
+      try { extensionData = getSnapshotExtensionData?.(snapshot.payload, coordination(snapshot)); }
+      catch (_) { reportDiagnostics('refresh-extension-snapshot-failed'); }
+      return post(extensionData === undefined ? snapshot : { ...snapshot, extensionData });
+    }
+
+    function ownsCoordinatedGeneration(generation) {
+      return !stopped && !fallbackMode && Boolean(channel && generation && lastSnapshot) &&
+        role === 'leader' && generation.leaderTabId === tabId && generation.term === term &&
+        generation.seq === sequence && lastSnapshotGeneration === lifecycleGeneration &&
+        generation.fetchedAt === lastSnapshot.fetchedAt && lastSnapshot.seq === sequence;
+    }
+
+    async function publishLeaderUpdate(data, generation) {
+      if (!onLeaderExtensionUpdate || !ownsCoordinatedGeneration(generation)) return false;
+      const context = { generation: lifecycleGeneration, term };
+      try {
+        if (!(await stillOwnsLease(context)) || !ownsCoordinatedGeneration(generation)) return false;
+        return post({ type: 'snapshot-extension', ...generation, extensionData: data });
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function withLeaderRead(generation, incidentId, read) {
+      if (!ownsCoordinatedGeneration(generation) || !/^[1-9]\d{0,18}$/.test(incidentId)) return { accepted: false };
+      const context = { generation: lifecycleGeneration, term };
+      const execute = async lock => {
+        if (!lock || !ownsCoordinatedGeneration(generation) || !(await stillOwnsLease(context)) ||
+          !ownsCoordinatedGeneration(generation)) return { accepted: false };
+        return { accepted: true, value: await read() };
+      };
+      // Блокировка одного ID не переживает вкладку. Источник результата
+      // всё равно повторно проверяется по lease и подтверждённому снимку.
+      const locks = globalThis.navigator?.locks;
+      return locks?.request
+        ? locks.request(`${storageKeyPrefix}:detail:${incidentId}`, { ifAvailable: true }, execute)
+        : execute(true);
+    }
     function abortActiveFetch() {
       try { activeFetchController?.abort?.(); } catch (_) {}
       activeFetchController = null;
@@ -96,7 +152,7 @@
         source: 'follower',
         reason: 'visibility-buffer',
         fetchedAt,
-        ...readTimingMetadata(snapshot)
+        ...snapshotMetadata(snapshot)
       });
       if (lastReadError) reportDiagnostics('refresh-coordinator-peer-fetch-failed', 'snapshot-unavailable');
       return true;
@@ -255,8 +311,8 @@
           typeof requestStartedAt === 'number' && Number.isFinite(requestStartedAt) &&
           requestStartedAt >= 0 && requestStartedAt <= lastSnapshot.fetchedAt) lastSnapshot.requestStartedAt = requestStartedAt;
         lastSnapshotGeneration = expectedGeneration;
-        applySnapshot(payload, { source: 'leader', reason, fetchedAt: lastSnapshot.fetchedAt, ...readTimingMetadata(lastSnapshot) });
-        if (!fallbackMode && !post(lastSnapshot)) {
+        applySnapshot(payload, { source: 'leader', reason, fetchedAt: lastSnapshot.fetchedAt, ...snapshotMetadata(lastSnapshot) });
+        if (!fallbackMode && !postSnapshot(lastSnapshot)) {
           enterFallback(new Error('refresh snapshot channel unavailable'));
           return;
         }
@@ -412,22 +468,32 @@
           ) return;
           lastAcceptedTerm = message.term;
           lastAcceptedSequence = message.seq;
+          lastAcceptedSnapshotAt = message.type === 'snapshot' ? message.fetchedAt : null;
           if (message.type === 'snapshot-error') {
             lastReadError = message;
             reportDiagnostics('refresh-coordinator-peer-fetch-failed', 'snapshot-unavailable');
             return;
           }
           lastReadError = null;
+          const metadata = { source: 'follower', fetchedAt: message.fetchedAt, ...snapshotMetadata(message) };
           if (deferFollowerSnapshotsWhileHidden && !isVisible()) {
             deferredFollowerSnapshot = message;
+            onDeferredSnapshot?.(message.payload, metadata);
             return;
           }
           deferredFollowerSnapshot = null;
-          applySnapshot(message.payload, {
-            source: 'follower',
-            fetchedAt: message.fetchedAt,
-            ...readTimingMetadata(message)
-          });
+          applySnapshot(message.payload, metadata);
+          return;
+        }
+        if (message.type === 'snapshot-extension' && onLeaderExtensionUpdate) {
+          if (message.term !== lastAcceptedTerm || message.seq !== lastAcceptedSequence ||
+            message.fetchedAt !== lastAcceptedSnapshotAt || lastReadError ||
+            role === 'leader' || !(await validateSnapshot(message, message.type))) return;
+          if (!stopped && expectedGeneration === lifecycleGeneration && role !== 'leader' &&
+            message.term === lastAcceptedTerm && message.seq === lastAcceptedSequence &&
+            message.fetchedAt === lastAcceptedSnapshotAt && !lastReadError) {
+            onLeaderExtensionUpdate(message.extensionData, coordination(message));
+          }
           return;
         }
         if (message.type === 'refresh-request' && role === 'leader') {
@@ -435,7 +501,7 @@
           return;
         }
         if (message.type === 'snapshot-request' && role === 'leader' && (lastSnapshot || lastReadError)) {
-          if (lastSnapshot && !post(lastSnapshot)) { enterFallback(new Error('refresh snapshot channel unavailable')); return; }
+          if (lastSnapshot && lastSnapshot.term === term && !postSnapshot(lastSnapshot)) { enterFallback(new Error('refresh snapshot channel unavailable')); return; }
           if (lastReadError) post(lastReadError);
           return;
         }
@@ -593,6 +659,7 @@
       channelMessageQueue = Promise.resolve();
       lastAcceptedTerm = '';
       lastAcceptedSequence = 0;
+      lastAcceptedSnapshotAt = null;
       rejoinAttempts = 0;
       clearRejoinTimer();
       fallbackMode = false;
@@ -677,6 +744,10 @@
         lastSnapshotGeneration === lifecycleGeneration &&
         Boolean(lastSnapshot) && lastSnapshot.payload === payload && lastSnapshot.term === term &&
         lastSnapshot.seq === sequence,
+      ownsCoordinatedSnapshot: payload => !fallbackMode && Boolean(lastSnapshot) &&
+        lastSnapshot.payload === payload && ownsCoordinatedGeneration(coordination(lastSnapshot)),
+      withLeaderRead,
+      publishLeaderUpdate,
       getRole: () => role,
       getTabId: () => tabId
     };

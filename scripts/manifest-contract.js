@@ -39,7 +39,9 @@ const BOSUN_PROVIDERS = Object.freeze([
   'src/bosun/alert-marker-cache.js',
   'src/bosun/dom-observers.js',
   'src/bosun/acknowledged-compact.js',
-  'src/bosun/priority-ui.js'
+  'src/bosun/priority-ui.js',
+  'src/bosun/sla-core.js',
+  'src/bosun/sla-runtime.js'
 ]);
 const BOSUN_EDGES = Object.freeze([
   ...BOSUN_PROVIDERS.map(provider => Object.freeze([provider, CONTENT])),
@@ -48,7 +50,8 @@ const BOSUN_EDGES = Object.freeze([
   Object.freeze(['src/grafana/rule-graph-parser.js', 'src/grafana/bosun-rule-graph.js']),
   // Сохранены прежние консервативные ограничения manifest, хотя factories получают store явно.
   Object.freeze(['src/settings/settings.js', 'src/settings/settings-ui.js']),
-  Object.freeze(['src/settings/settings.js', 'src/bosun/action-templates.js'])
+  Object.freeze(['src/settings/settings.js', 'src/bosun/action-templates.js']),
+  Object.freeze(['src/bosun/sla-core.js', 'src/bosun/sla-runtime.js'])
 ]);
 const IDENTITY = Object.freeze([
   Object.freeze(['src/bosun/group-identity-page.js', 'MAIN']),

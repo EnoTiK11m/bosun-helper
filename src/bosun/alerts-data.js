@@ -2,7 +2,7 @@
   'use strict';
 
   function createAlertsData(options) {
-    const { oldNoNoteMinutes } = options;
+    const { oldNoNoteMinutes, slaClockReader } = options;
     const DEFAULT_REQUEST_TIMEOUT_MS = 4500;
     const DEFAULT_RETRY_DELAY_MS = 350;
     const DEFAULT_RETRY_ATTEMPTS = 3;
@@ -24,11 +24,11 @@
       catch (_) { return null; }
     }
 
-    function rememberReadTiming(payload, requestStartedAt) {
+    function rememberReadTiming(payload, requestStartedAt, serverClock) {
       const receivedAt = readClock();
       if (payload && typeof payload === 'object' && Number.isFinite(requestStartedAt) &&
         Number.isFinite(receivedAt) && receivedAt >= requestStartedAt) {
-        readTimings.set(payload, Object.freeze({ requestStartedAt, receivedAt }));
+        readTimings.set(payload, Object.freeze({ requestStartedAt, receivedAt, ...(serverClock ? { serverClock } : {}) }));
       }
       return payload;
     }
@@ -570,7 +570,7 @@
 
       try {
         const requestStartedAt = readClock();
-        const received = payload => externalSignal?.aborted || timedOut ? payload : rememberReadTiming(payload, requestStartedAt);
+        const slaStarted = slaClockReader?.start();
         const resp = await fetch(ALERTS_ENDPOINT, {
           method: 'GET',
           credentials: 'same-origin',
@@ -584,6 +584,8 @@
         }
 
         checkAlertsResponseUrl(resp.url);
+        const received = payload => externalSignal?.aborted || timedOut ? payload : rememberReadTiming(payload, requestStartedAt,
+          slaClockReader?.sample(slaStarted, resp.headers?.get?.('date'), resp.headers?.get?.('age')));
         ensureResponseSizeAllowed(resp.headers?.get?.('content-length'));
         if (typeof resp.text !== 'function') return received(await resp.json());
         const text = await readBoundedResponseText(resp);
@@ -609,11 +611,13 @@
         const externalSignal = options.signal;
         let settled = false;
         let requestStartedAt = null;
+        let slaStarted;
         const finish = (callback, value) => {
           if (settled) return;
           settled = true;
           externalSignal?.removeEventListener?.('abort', onExternalAbort);
-          if (callback === resolve) rememberReadTiming(value, requestStartedAt);
+          if (callback === resolve) rememberReadTiming(value, requestStartedAt,
+            slaClockReader?.sample(slaStarted, xhr.getResponseHeader?.('Date'), xhr.getResponseHeader?.('Age')));
           callback(value);
         };
         const onExternalAbort = () => {
@@ -666,6 +670,7 @@
           xhr.timeout = timeoutMs;
           xhr.setRequestHeader('Accept', 'application/json');
           requestStartedAt = readClock();
+          slaStarted = slaClockReader?.start();
           xhr.send();
         } catch (error) {
           finish(reject, error);
