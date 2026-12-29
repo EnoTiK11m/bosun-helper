@@ -39,7 +39,8 @@ const payload = rows => ({ Groups: { NeedAck: [{ Subject: 'synthetic group', Chi
   for (const body of [envelope({ NeedAck: null }), envelope({ Acknowledged: null }), envelope({ NeedAck: {} }),
     envelope(null), envelope(undefined), { Groups: {} }, null, { Groups: { NeedAck: [group] } },
     envelope({ NeedAck: [{ Children: [null] }] }),
-    envelope({ NeedAck: [{ Children: [{ ...row, State: { ...row.State, Events: undefined } }] }] })]) {
+    envelope({ NeedAck: [{ Children: [{ ...row, State: { ...row.State, Events: undefined } }] }] }),
+    envelope({ NeedAck: [{ Children: [{ ...row, State: { ...row.State, Actions: null } }] }] })]) {
     assert.equal(state.update(body, metadata).sourceComplete, false);
   }
   const ambiguous = state.update(envelope({ NeedAck: [group] }), { ...metadata, completeResponse: false });
@@ -47,6 +48,9 @@ const payload = rows => ({ Groups: { NeedAck: [{ Subject: 'synthetic group', Chi
   assert.equal(ambiguous.getById('id:41').note, 'unknown');
   const ackOnly = envelope({ Acknowledged: [{ Children: [{ ...row, State: { ...row.State, NeedAck: false } }] }] });
   assert.equal(state.update(ackOnly, metadata).sourceComplete, true);
+  const misplaced = { ...row, Actions: [{ Type: 'Note' }], State: { ...row.State, LastAction: { Type: 'Note' } } };
+  assert.equal(state.update(envelope({ NeedAck: [{ Children: [misplaced] }] }), metadata).getById('id:41').note, 'absent',
+    'Wrapper history and derived LastAction must not confirm Note for the canonical incident');
   assert.equal(state.update(envelope({}), metadata).total, 0);
   console.log('Snapshot completeness passed (omission, explicit empty, null, projection, provenance and last Ack/close).');
 }
@@ -311,10 +315,43 @@ assert.equal(failed.complete, false);
 assert.equal(failed.errors.evidence, 1); assert(Object.isFrozen(failed.errors));
 const needRow = child(1, [{ Type: 'Note' }]), ackRow = child(1, []);
 const sectionView = owner.update({ Groups: { NeedAck: [{ Children: [needRow] }], Acknowledged: [{ Children: [ackRow] }] } });
-assert.equal(sectionView.getById('id:1').note, 'present');
-assert.equal(sectionView.getById('id:1', 'Acknowledged').note, 'absent');
-assert.equal(sectionView.get(ackRow, 'Acknowledged').note, 'absent');
+assert.equal(sectionView.getById('id:1').note, 'unknown');
+assert.equal(sectionView.getById('id:1', 'Acknowledged').note, 'unknown');
+assert.equal(sectionView.get(ackRow, 'Acknowledged').reason, 'ambiguous-identity');
+const otherAck = child(2, []);
+const independent = owner.update({ Groups: { NeedAck: [{ Children: [needRow] }], Acknowledged: [{ Children: [otherAck] }] } });
+assert.equal(independent.get(needRow).note, 'present');
+assert.equal(independent.get(otherAck, 'Acknowledged').note, 'absent');
 console.log('Alert Note state tests passed (unknown evidence, shared views/references, generations, mutation, duplicates and 48 alerts).');
+
+{
+  const state = context.BosunHelperAlertNoteState.createAlertNoteState({
+    readEvidence: data.getEntityNoteEvidence, normalizeChildren: children => children || [],
+    getChildStableKey: severity.needAckStableKey, getGroupStableKey: severity.needAckGroupStableKey,
+    getSeverity: severity.getNeedAckSeverityBucket, getGroupSeverity: severity.getNeedAckSeverityFromGroupOnly,
+    getIdentity: data.getNoteActionIdentity, now: () => 1100
+  });
+  const at = (start, end) => ({ completeResponse: true, requestStartedAt: start, observedAt: end });
+  const good = state.update(payload([child(3, [{ Type: 'Note' }])]), at(900, 1000));
+  assert.equal(good.getById('id:3').note, 'present');
+  state.markReadError();
+  const stale = state.update(payload([child(3, []), child(4, [{ Type: 'Note' }])]), at(800, 1150));
+  assert.equal(stale.freshness, 'stale');
+  assert.equal(stale.structuralComplete, false);
+  assert.equal(stale.getById('id:3').displayNote, 'present');
+  assert.equal(stale.getById('id:4').reason, 'stale-response');
+  assert.equal(stale.getById('id:4').note, 'unknown');
+  assert.equal(state.getReadStatus(), 'error');
+  const fresh = state.update(payload([child(3, [])]), at(1151, 1200));
+  assert.equal(fresh.getById('id:3').note, 'absent');
+  assert.equal(state.getReadStatus(), 'observed');
+  const conflict = child(3, [{ Type: 'Note' }]);
+  conflict.State.AlertKey = 'synthetic.conflicting{}';
+  const inconsistent = state.update(payload([conflict]), at(1201, 1300));
+  assert.equal(inconsistent.getById('id:3').note, 'unknown');
+  assert.equal(inconsistent.getById('id:3').reason, 'ambiguous-identity');
+  assert.equal(inconsistent.freshness, 'partial');
+}
 
 function testSessionNoteCache() {
   let clock = 1000000;

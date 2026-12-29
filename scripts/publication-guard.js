@@ -10,6 +10,14 @@ const RESERVED = /(?:^|\.)(?:example\.(?:com|org|net)|invalid|test)$/i;
 const HISTORICAL_DOCS = new Set([
   'docs/GRAFANA-PROMQL.md', 'docs/SINGLE-ALERT-AGE-DIAGNOSTICS.md', 'docs/WIKI-INSTALL.md'
 ]);
+// Эти точные файлы уже опубликованы в истории main до запрета внутреннего docs/.
+// Исключение действует только в аудите этой истории и касается только пути, не содержимого.
+const PUBLIC_BASELINE = '2a80ad2958451f155102927c343cbc2fc0264d48';
+const PUBLIC_LEGACY_BLOBS = new Map([
+  ['docs/GRAFANA-PROMQL.md', 'c327a4039e63a1e4a8718100edc222c3db802bec'],
+  ['docs/SINGLE-ALERT-AGE-DIAGNOSTICS.md', '4216fac1cbceff121cb56f0b04430afc1cd350a8'],
+  ['docs/WIKI-INSTALL.md', '1f565451910f20736b9ef93d8e611ccdbca5b633']
+]);
 // Сравниваем фактические байты объектов без локальных подмен через refs/replace.
 function git(root, args, options) { return runGit(root, ['--no-replace-objects', ...args], options); }
 
@@ -112,7 +120,9 @@ function scanEntries(root, entries, hosts, cache = new Map(), historical = false
   const counts = new Map();
   for (const entry of entries) {
     const reasons = [];
-    if (forbidden(entry.name) && !(historical && HISTORICAL_DOCS.has(entry.name))) reasons.push('forbidden-publication-path');
+    const legacy = historical === 'published'
+      ? PUBLIC_LEGACY_BLOBS.get(entry.name) === entry.oid : historical && HISTORICAL_DOCS.has(entry.name);
+    if (forbidden(entry.name) && !legacy) reasons.push('forbidden-publication-path');
     if (entry.mode === '120000') reasons.push('symlink-requires-review');
     const object = cache.get(entry.oid); if (object?.type !== 'blob') throw new Error('Not a blob');
     const configKind = /(?:^|\/)config(?:\.local)?\.js$/.test(entry.name) ? 'config'
@@ -131,7 +141,7 @@ function scanIndex(root) {
   });
   return scanEntries(root, entries, localHosts(root));
 }
-function scanRevisions(root, revisions, hosts = localHosts(root), historical = new Set()) {
+function scanRevisions(root, revisions, hosts = localHosts(root), historical = new Set(), published = new Set()) {
   const counts = new Map(), cache = new Map();
   if (revisions.length > 10000) throw new Error('History scan budget exceeded');
   const metadata = readObjects(root, revisions), expanded = [...new Set(revisions)];
@@ -152,10 +162,16 @@ function scanRevisions(root, revisions, hosts = localHosts(root), historical = n
       const type = git(root, ['cat-file', '-t', peeled]).trim();
       if (type === 'blob') {
         for (const reason of scanText(readObjects(root, [peeled]).get(peeled).text, hosts)) counts.set(reason, (counts.get(reason) || 0) + 1);
-      } else mergeCounts(counts, scanEntries(root, treeEntries(root, revision), hosts, cache, historical.has(peeled)));
+      } else mergeCounts(counts, scanEntries(root, treeEntries(root, revision), hosts, cache,
+        published.has(peeled) ? 'published' : historical.has(peeled)));
     }
   }
   return counts;
+}
+function scanHistory(root, revisions) {
+  const published = revisions.includes(PUBLIC_BASELINE)
+    ? new Set(git(root, ['rev-list', PUBLIC_BASELINE]).trim().split('\n')) : new Set();
+  return scanRevisions(root, revisions, localHosts(root), new Set(), published);
 }
 function provePublishedTranslation(root, local, remote) {
   // Старый ID объекта берётся из удалённой ref, объявленной Git, а не из списка разрешений
@@ -246,9 +262,9 @@ if (require.main === module) {
     else if (mode === 'history') {
       const revisions = git(root, ['rev-list', '--all']).trim().split('\n').filter(Boolean);
       const tips = git(root, ['for-each-ref', '--format=%(objectname)']).trim().split('\n').filter(Boolean);
-      counts = scanRevisions(root, [...new Set([...revisions, ...tips])]); console.log(`History audit: ${revisions.length} reachable commits plus ref/tag tips (local refs only).`);
+      counts = scanHistory(root, [...new Set([...revisions, ...tips])]); console.log(`History audit: ${revisions.length} reachable commits plus ref/tag tips (local refs only).`);
     } else throw new Error('Unknown mode');
     process.exitCode = report(counts, mode);
   } catch (_) { console.error('Publication guard: BLOCKED; inspection failed or exceeded bounds. No raw values printed.'); process.exitCode = 1; }
 }
-module.exports = { forbidden, scanText, localHosts, readObjects, scanIndex, scanRevisions, scanPush, report };
+module.exports = { forbidden, scanText, localHosts, readObjects, scanIndex, scanRevisions, scanHistory, scanPush, report };

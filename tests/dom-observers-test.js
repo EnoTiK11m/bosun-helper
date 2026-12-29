@@ -81,6 +81,14 @@ const other = create({ Map, MutationObserver: Observer, getDesiredRoots: () => n
   onRootObserved() {} });
 other.sync();
 assert.equal(observers.filter(o => o.root === a).length, 2, 'Owners must not share state');
+owner.observeDiscovery(() => { throw Error('repeated discovery attached'); }, () => {});
+owner.disconnect();
+owner.disconnect();
+assert.equal(observers.filter(o => o.root).length, 0, 'Suspend detaches discovery and both sections');
+owner.observeDiscovery(() => body, () => { discoveries++; });
+owner.sync();
+assert.equal(observers.filter(o => o.root).length, 3, 'Resume registers one observer per active root');
+owner.disconnect();
 console.log('DOM observer owner tests passed (live roots, identity, order, independent owners and partial errors).');
 
 function processorFixture() {

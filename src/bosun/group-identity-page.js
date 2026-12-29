@@ -46,7 +46,8 @@
     const scope = angular.element(panel).scope();
     const sectionScope = angular.element(root).isolateScope();
     const group = own(scope, 'group'), groups = own(sectionScope, 'groups');
-    if (!group || !isArray(groups) || groups.length > 500 ||
+    const children = own(group, 'Children');
+    if (!group || !isArray(children) || !children.length || children.length > 100 || !isArray(groups) || groups.length > 500 ||
       groups.filter(candidate => candidate === group).length !== 1) return null;
     const peers = queryAll.call(root, '.panel-group > .panel');
     if (peers.length > 1000) return null;
@@ -56,8 +57,6 @@
       if (peerHeading && query.call(peerHeading, '[ng-bind="group.Subject"]') &&
         own(angular.element(peer).scope(), 'group') === group) return null;
     }
-    const children = own(group, 'Children');
-    if (!isArray(children) || !children.length || children.length > 100) return null;
     const result = [], ids = new Set();
     for (const child of children) {
       const state = own(child, 'State'), id = idOf(own(state, 'Id'));

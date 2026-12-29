@@ -269,6 +269,8 @@ test('missing tags, AlertKey fallback, duplicate tags and repeated calls remain 
   assert.strictEqual(unfiltered.query, 'sum(up)');
   success('up', { host: 'node-one' });
   const fallback = api.transformAlertQuery('up', '', 'synthetic.alert{host=node-one}');
+  assert.equal(api.transformAlertQuery('up', 'host=node-two', 'synthetic.alert{host=node-one}').reason, 'conflicting_alert_tags');
+  assert.equal(api.transformAlertQuery('up', { host: 'node-one', zone: 'lab' }, 'synthetic.alert{zone=lab,host=node-one}').ok, true);
   assert.strictEqual(fallback.ok, true);
   outputFilter(fallback.query, 'up', { host: 'node-one' });
   const duplicate = api.transformAlertQuery('up', 'host=node-one,host=node-one');

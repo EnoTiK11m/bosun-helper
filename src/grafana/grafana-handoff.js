@@ -6,6 +6,19 @@
   const DEFAULT_REQUEST_PARAM = 'bosunHelperRequest';
   const DEFAULT_TTL_MS = 2 * 60 * 1000;
   const DEFAULT_MAX_QUERY_LENGTH = 16 * 1024;
+  const MINUTE_MS = 60 * 1000;
+
+  function getIncidentStartRange(value) {
+    if (typeof value !== 'string') return null;
+    const fields = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+    if (!fields || Number(fields[1]) < 1970) return null;
+    const [, year, month, day] = fields;
+    const calendarDay = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+    if (calendarDay.toISOString().slice(0, 10) !== `${year}-${month}-${day}`) return null;
+    const start = Date.parse(value);
+    if (!Number.isFinite(start) || start < 15 * MINUTE_MS) return null;
+    return Object.freeze({ from: start - 15 * MINUTE_MS, to: start + 30 * MINUTE_MS });
+  }
 
   function createGrafanaHandoff(options = {}) {
     const {
@@ -36,7 +49,7 @@
         `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     }
 
-    function buildPanelUrl(requestId) {
+    function buildPanelUrl(requestId, range = null) {
       if (!requestId) return '';
       try {
         const expectedHost = String(config.grafanaHost || '').trim().toLowerCase();
@@ -49,6 +62,11 @@
           return '';
         }
         url.searchParams.set(requestParam, requestId);
+        if (range) {
+          url.searchParams.set('from', String(range.from));
+          url.searchParams.set('to', String(range.to));
+          url.searchParams.set('timezone', 'utc');
+        }
         return url.toString();
       } catch (_) {
         return '';
@@ -149,14 +167,14 @@
       });
     }
 
-    function chooseRunMode(query, opener) {
+    function chooseRunMode(query, opener, range) {
       if (
         typeof document?.createElement !== 'function' ||
         typeof globalThis.HTMLDialogElement !== 'function'
       ) {
         return Promise.resolve(
           typeof window.confirm === 'function'
-            ? (window.confirm(`Вставить и выполнить этот запрос в Grafana?\n\n${query}`) ? true : null)
+            ? (window.confirm(`Вставить и выполнить этот запрос в Grafana?\n\n${query}`) ? { run: true } : null)
             : null
         );
       }
@@ -194,6 +212,19 @@
       runButton.className = 'is-primary';
       actions.append(cancelButton, insertButton, runButton);
       dialog.append(title, description, preview, actions);
+      if (range) {
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        label.append(checkbox, ' Показать начало инцидента (−15/+30 минут, UTC)');
+        label.title = `${new Date(range.from).toISOString()} — ${new Date(range.to).toISOString()}`;
+        dialog.insertBefore(label, actions);
+        insertButton.addEventListener('click', () => finish({ run: false, range: checkbox.checked ? range : null }));
+        runButton.addEventListener('click', () => finish({ run: true, range: checkbox.checked ? range : null }));
+      } else {
+        insertButton.addEventListener('click', () => finish({ run: false }));
+        runButton.addEventListener('click', () => finish({ run: true }));
+      }
 
       let resolveChoice;
       const promise = new Promise((resolve) => { resolveChoice = resolve; });
@@ -206,8 +237,6 @@
         resolveChoice(choice);
       };
       cancelButton.addEventListener('click', () => finish(null));
-      insertButton.addEventListener('click', () => finish(false));
-      runButton.addEventListener('click', () => finish(true));
       dialog.addEventListener('cancel', (event) => {
         event.preventDefault();
         finish(null);
@@ -225,7 +254,7 @@
       try { operation.popup.close?.(); } catch (_) {}
     }
 
-    async function performOpenQuery(query, button, generation) {
+    async function performOpenQuery(query, button, generation, context) {
       const normalizedQuery = typeof query === 'string' ? query.trim() : '';
       if (!normalizedQuery) {
         showFeedback(button, 'Запрос для Grafana не найден', false);
@@ -239,10 +268,14 @@
         return false;
       }
 
-      const runMode = await chooseRunMode(normalizedQuery, button);
+      const choice = await chooseRunMode(normalizedQuery, button, getIncidentStartRange(context?.start));
       if (generation !== lifecycleGeneration) return false;
-      if (runMode === null) {
+      if (choice === null) {
         showFeedback(button, 'Открытие Grafana отменено', true);
+        return false;
+      }
+      if (context?.isCurrent?.() === false) {
+        showFeedback(button, 'Инцидент или запрос изменился. Откройте Grafana заново.', false);
         return false;
       }
 
@@ -260,8 +293,8 @@
       activeOperation = operation;
       const requestId = createRequestId();
       operation.requestId = requestId;
-      const saved = await savePendingQuery(requestId, normalizedQuery, runMode, generation);
-      if (generation !== lifecycleGeneration) {
+      const saved = await savePendingQuery(requestId, normalizedQuery, choice.run, generation);
+      if (generation !== lifecycleGeneration || context?.isCurrent?.() === false) {
         clearPendingQuery(requestId);
         closeOperationPopup(operation);
         if (activeOperation === operation) activeOperation = null;
@@ -275,7 +308,7 @@
       }
 
       cleanupExpired();
-      const targetUrl = buildPanelUrl(requestId);
+      const targetUrl = buildPanelUrl(requestId, choice.range);
       if (!targetUrl) {
         clearPendingQuery(requestId);
         closeOperationPopup(operation);
@@ -298,13 +331,13 @@
       }
     }
 
-    async function openQuery(query, button) {
+    async function openQuery(query, button, context) {
       if (openPromise) {
         activeDialog?.dialog?.focus?.();
         showFeedback(button, 'Окно проверки Grafana уже открыто', false);
         return false;
       }
-      const currentPromise = performOpenQuery(query, button, lifecycleGeneration);
+      const currentPromise = performOpenQuery(query, button, lifecycleGeneration, context);
       openPromise = currentPromise;
       try {
         return await currentPromise;
@@ -336,6 +369,7 @@
   }
 
   globalThis.BosunHelperGrafanaHandoff = {
-    createGrafanaHandoff
+    createGrafanaHandoff,
+    getIncidentStartRange
   };
 })();

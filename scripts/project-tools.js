@@ -42,7 +42,21 @@ function parseRoadmap(text) {
 }
 
 function checkDocs(root) {
-  const errors = []; const roadmap = parseRoadmap(fs.readFileSync(path.join(root, 'docs/ROADMAP.md'), 'utf8'));
+  const errors = [];
+  const isPublic = ['ROADMAP.md', 'CHANGELOG.md'].some(file => fs.existsSync(path.join(root, file)));
+  const docsRoot = isPublic ? root : path.join(root, 'docs');
+  for (const file of ['ROADMAP.md', 'CHANGELOG.md']) {
+    if (!fs.existsSync(path.join(docsRoot, file))) errors.push(`Отсутствует ${file}.`);
+  }
+  if (errors.length) return { errors, tasks: [] };
+  const roadmap = parseRoadmap(fs.readFileSync(path.join(docsRoot, 'ROADMAP.md'), 'utf8'));
+  const changelog = fs.readFileSync(path.join(docsRoot, 'CHANGELOG.md'), 'utf8');
+  const publicEvidence = new Map();
+  if (isPublic) for (const [, version, body] of changelog.matchAll(/^### Проверка (\d+\.\d+\.\d+)\r?\n([\s\S]*?)(?=^#{1,3} |(?![\s\S]))/gm)) {
+    const link = `CHANGELOG.md#проверка-${version.replace(/\./g, '')}`;
+    if (publicEvidence.has(link)) errors.push('В публичном CHANGELOG повторяется раздел проверки версии.');
+    publicEvidence.set(link, body);
+  }
   if (roadmap.sections.join('|') !== 'Новое|В работе|Выполненные') errors.push('Roadmap must contain exactly the three ordered sections.');
   const ids = new Set(), titles = new Set();
   for (const [index, task] of roadmap.tasks.entries()) {
@@ -55,9 +69,17 @@ function checkDocs(root) {
     ids.add(id); titles.add(title);
     if (!task.criteria.length) errors.push(`${label}: completion criteria required (indented checkboxes).`);
     if (!task.live) errors.push(`${label}: explicit LIVE requirement required.`);
-    const worklogs = task.links.filter(link => /^\.\.\/\.worklogs\/[a-z0-9-]+\.md$/.test(link));
+    const worklogs = task.links.filter(link => isPublic ? publicEvidence.has(link) : /^\.\.\/\.worklogs\/[a-z0-9-]+\.md$/.test(link));
     if (task.section !== 'Новое' && worklogs.length !== 1) errors.push(`${label}: exactly one topic worklog required.`);
     for (const link of task.links) {
+      if (isPublic) {
+        const evidence = publicEvidence.get(link);
+        if (!evidence || !/^- Проверки: .+/m.test(evidence)) errors.push(`${label}: отсутствует раздел проверок публичного CHANGELOG.`);
+        else if (task.section === 'Выполненные' && !/^- Проверки: PASS\s*[—:].{10,}$/m.test(evidence)) {
+          errors.push(`${label}: нет подтверждённого результата в публичном CHANGELOG.`);
+        }
+        continue;
+      }
       if (!/^\.\.\/\.worklogs\/[a-z0-9-]+\.md$/.test(link)) { errors.push(`${label}: invalid worklog link.`); continue; }
       const file = path.resolve(root, 'docs', link);
       const logRoot = path.resolve(root, '.worklogs') + path.sep;
@@ -76,10 +98,10 @@ function checkDocs(root) {
   }
   const version = readJson(root, 'manifest.json').version;
   if (version !== readJson(root, 'package.json').version) errors.push('Manifest/package versions differ.');
-  const changelog = fs.readFileSync(path.join(root, 'docs/CHANGELOG.md'), 'utf8');
   const current = [...changelog.matchAll(/^## Текущая версия — (\S+)\s*$/gm)];
   if (current.length !== 1 || current[0][1] !== version) errors.push('CHANGELOG current version differs.');
-  if ((changelog.match(/^## Unreleased\s*$/gm) || []).length !== 1) errors.push('Exactly one Unreleased section required.');
+  const pendingHeading = isPublic ? /^## Не выпущено\s*$/gm : /^## Unreleased\s*$/gm;
+  if ((changelog.match(pendingHeading) || []).length !== 1) errors.push('Требуется ровно один раздел ещё не выпущенных изменений.');
   const numeric = v => v.split(/[.+-]/).slice(0, 3).map(Number);
   for (const match of changelog.matchAll(/^## (?:\[)?(\d+\.\d+\.\d+(?:-[\w.-]+)?)/gm)) {
     const a = numeric(match[1]), b = numeric(version);
@@ -100,7 +122,7 @@ function fingerprint(root, command, context = checkContext(command)) {
     else if (stat.isFile()) entries.push(`${name}:${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`);
   }
   const names = command === 'check:docs'
-    ? ['docs', '.worklogs', 'AGENTS.md', 'manifest.json', 'package.json', 'scripts/project-tools.js']
+    ? ['ROADMAP.md', 'CHANGELOG.md', 'docs', '.worklogs', 'AGENTS.md', 'manifest.json', 'package.json', 'scripts/project-tools.js']
     : ['src', 'tests', 'scripts', 'assets', 'manifest.json', 'package.json', 'config.js', 'config.local.js', 'config.example.js'];
   for (const name of names) walk(name);
   return crypto.createHash('sha256').update(entries.join('\n')).digest('hex');

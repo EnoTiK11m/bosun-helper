@@ -133,9 +133,9 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
       Subject: 'group',
       Children: ids.map((id) => ({ Subject: 'alert-' + id, State: { Id: id } }))
     }], Acknowledged: [] } });
-    hooks.applyAlertsPayload(payload(['A']), { source: 'leader' });
+    hooks.applyAlertsPayload(payload(['A']), { source: 'leader', fetchedAt: Date.now() });
     hooks.setPreference('soundEnabled', false);
-    hooks.applyAlertsPayload(payload(['A', 'B']), { source: 'leader' });
+    hooks.applyAlertsPayload(payload(['A', 'B']), { source: 'leader', fetchedAt: Date.now() });
     await Promise.resolve();
     return { trackerAdds, played };
   })()`);
@@ -265,7 +265,7 @@ module.exports = async function runSettingsNotificationScenarios({ client, focus
         // Следующий ответ получен позже предыдущего обнаружения, даже при синхронном synthetic сценарии.
         receiptClock += 1;
         if (source === 'leader') tab.snapshot = value;
-        tab.hooks.applyAlertsPayload(value, { source });
+        tab.hooks.applyAlertsPayload(value, { source, fetchedAt: win.Date.now() });
       };
       tab.enable = async () => { tab.hooks.setFeature('visualNewAlertNotifications', true); await settle(); };
       tab.disable = () => tab.hooks.setFeature('visualNewAlertNotifications', false);

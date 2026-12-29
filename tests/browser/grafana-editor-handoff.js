@@ -319,6 +319,40 @@ module.exports = async function runGrafanaEditorHandoffScenarios({ client, hando
   assert.deepStrictEqual(handoffResult.saved.slice(2).map(({ query, run }) => ({ query, run })),
     expectedMergeQueries.slice(-legacyFixtures.length).map((query, index) => ({ query, run: index >= 9 })));
 
+  const incidentRange = await evaluate(client, `(async () => {
+    const saved = [], urls = [], feedback = [];
+    const api = BosunHelperGrafanaHandoff.createGrafanaHandoff({
+      config: { grafanaHost: 'grafana.example.test',
+        grafanaPanelUrl: 'https://grafana.example.test/d/test?orgId=2&editPanel=1&from=now-1h&to=now&timezone=browser' },
+      getStorage: () => ({ set(data, done) { saved.push(Object.values(data)[0]); done(); }, remove(_keys, done) { done?.(); } }),
+      showFeedback: (_button, message) => feedback.push(message)
+    });
+    const open = window.open;
+    window.open = () => ({ location: { replace(url) { urls.push(Object.fromEntries(new URL(url).searchParams)); } }, close() {} });
+    try {
+      const start = '2026-03-29T02:55:00.123456789+01:00';
+      for (const [select, current] of [[false, true], [true, true], [true, false]]) {
+        const opening = api.openQuery('up', document.body, { start, isCurrent: () => current });
+        const dialog = document.querySelector('.bosun-grafana-preview-dialog');
+        dialog.querySelector('input').checked = select;
+        Array.from(dialog.querySelectorAll('button')).find(button => button.textContent === 'Вставить').click();
+        await opening;
+      }
+      const invalid = ['', '2026-02-30T00:00:00Z', '2026-04-04T24:00:00Z', '2026-01-01T10:00:00', 42]
+        .map(BosunHelperGrafanaHandoff.getIncidentStartRange);
+      return { urls: urls.map(({ from, to, timezone, orgId, editPanel }) => ({ from, to, timezone, orgId, editPanel })),
+        runs: saved.map(item => item.run), invalid, feedback };
+    } finally { api.destroy(); window.open = open; }
+  })()`);
+  assert.deepStrictEqual(incidentRange.urls, [
+    { from: 'now-1h', to: 'now', timezone: 'browser', orgId: '2', editPanel: '1' },
+    { from: String(Date.parse('2026-03-29T01:40:00.123Z')), to: String(Date.parse('2026-03-29T02:25:00.123Z')),
+      timezone: 'utc', orgId: '2', editPanel: '1' }
+  ]);
+  assert.deepStrictEqual(incidentRange.runs, [false, false]);
+  assert.deepStrictEqual(incidentRange.invalid, Array(5).fill(null));
+  assert.equal(incidentRange.feedback.length, 1, 'Сменившийся инцидент не должен попасть в handoff');
+
   const legacyEditorResult = await evaluate(client, `(async () => {
     history.replaceState({}, '', '/d/test?editPanel=1');
     const payloads = ${JSON.stringify(handoffResult.saved.slice(2))};

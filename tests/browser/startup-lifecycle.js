@@ -66,6 +66,7 @@ module.exports = async function runStartupLifecycleAssertions({ client, readTest
       win.dispatchEvent(new win.PageTransitionEvent('pagehide', { persisted: timing !== 'destroyed' }));
       if (timing === 'before-resume') await settle();
       const suspended = win.__startupBrowser();
+      const suspendedObservers = [...observers].filter(o => o.active).length;
       win.dispatchEvent(new win.PageTransitionEvent('pageshow', { persisted: true }));
       if (timing === 'after-resume' || timing === 'destroyed') await settle();
       await drain();
@@ -77,8 +78,9 @@ module.exports = async function runStartupLifecycleAssertions({ client, readTest
         await drain();
       }
       results.push({ timing, rejected, suspended, first, final: win.__startupBrowser(), firstObservers,
-        finalObservers: [...observers].filter(o => o.active).length, requests });
+        suspendedObservers, finalObservers: [...observers].filter(o => o.active).length, requests });
       win.dispatchEvent(new win.PageTransitionEvent('pagehide', { persisted: false }));
+      results.at(-1).destroyedObservers = [...observers].filter(o => o.active).length;
       for (const observer of observers) observer.disconnect();
       frame.remove();
     }
@@ -86,6 +88,8 @@ module.exports = async function runStartupLifecycleAssertions({ client, readTest
   }).toString()})(${JSON.stringify(sources)})`);
   for (const row of results) {
     assert.strictEqual(row.first.ready, true);
+    assert.strictEqual(row.suspendedObservers, 0, 'Pagehide must disconnect DOM observers');
+    assert.strictEqual(row.destroyedObservers, 0, 'Final leave must disconnect DOM observers');
     if (row.timing === 'destroyed') {
       assert.strictEqual(row.final.observerStarted, false);
       assert.strictEqual(row.final.calls.observer, 0);

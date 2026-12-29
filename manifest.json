@@ -4,7 +4,7 @@
     "service_worker": "src/background/note-ledger-worker.js"
   },
   "name": "Bosun Helper",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "Браузерный плагин для дашборда Bosun, который снижает визуальный шум и ускоряет работу дежурного с алертами",
   "permissions": [
     "storage"

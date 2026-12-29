@@ -17,8 +17,6 @@
     let ready = false;
     let previousIds = new Set();
     let previousSnapshotSize = 0;
-    let refreshAttempts = 0;
-    let missingCount = 0;
     let emptySnapshotCount = 0;
     let persistedState = null;
 
@@ -118,53 +116,28 @@
       ready = false;
       previousIds = new Set();
       previousSnapshotSize = 0;
-      refreshAttempts = 0;
-      missingCount = 0;
       emptySnapshotCount = 0;
       clearSession();
     }
 
-    function process(payload) {
-      refreshAttempts += 1;
-
-      const soundEnabled = isSoundEnabled();
+    function process(payload, { complete, notify = true } = {}) {
+      const soundEnabled = notify && isSoundEnabled();
       if (!soundEnabled) {
         reportDiagnostics('sound-disabled', 'toggle=off');
       }
 
-      const groups = payload?.Groups?.NeedAck;
-      if (!Array.isArray(groups)) {
-        missingCount += 1;
-        reportDiagnostics('needack-missing', 'Groups.NeedAck is not array');
+      if (complete === false || complete === undefined && !Array.isArray(payload?.Groups?.NeedAck)) {
+        emptySnapshotCount = 0;
+        reportDiagnostics('needack-missing', 'unverified-snapshot');
         return;
       }
 
       const { currentIds, idToSeverity } = collectCurrentIdsAndSeverity(payload);
 
       if (!ready) {
-        if (missingCount > 0 && refreshAttempts > 1 && currentIds.size > 0) {
-          let hasAlertChime = false;
-          let hasSoft = false;
-          for (const id of currentIds) {
-            const bucket = idToSeverity.get(id) || 'unknown';
-            if (bucket === 'critical' || bucket === 'unknown') hasAlertChime = true;
-            else hasSoft = true;
-          }
-          if (soundEnabled && hasAlertChime) playNeedAckChime('alert');
-          else if (soundEnabled && hasSoft) playNeedAckChime('soft');
-          onNewAlerts?.({
-            newIds: Array.from(currentIds),
-            idToSeverity,
-            total: currentIds.size,
-            source: 'baseline-recovery'
-          });
-          reportDiagnostics('baseline-init-with-chime', `ids=${currentIds.size}, missingBefore=${missingCount}`);
-        }
-
         previousIds = currentIds;
         previousSnapshotSize = currentIds.size;
         ready = true;
-        missingCount = 0;
         emptySnapshotCount = 0;
         persistToSession();
         reportDiagnostics('baseline-init', `ids=${currentIds.size}`);
@@ -217,7 +190,7 @@
 
       if (soundEnabled && hasAlertChime) playNeedAckChime('alert');
       else if (soundEnabled && hasSoft) playNeedAckChime('soft');
-      onNewAlerts?.({
+      if (notify) onNewAlerts?.({
         newIds: newIds.slice(),
         idToSeverity,
         total: currentIds.size,

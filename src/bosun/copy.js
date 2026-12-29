@@ -58,19 +58,20 @@
         return true;
       } catch (err) {
         // Запасной вариант для окружений без navigator.clipboard
+        let ta;
         try {
-          const ta = document.createElement('textarea');
+          ta = document.createElement('textarea');
           ta.value = text;
           ta.setAttribute('readonly', '');
           ta.style.position = 'fixed';
           ta.style.left = '-9999px';
           document.body.appendChild(ta);
           ta.select();
-          const ok = document.execCommand('copy');
-          ta.remove();
-          return ok;
+          return document.execCommand('copy');
         } catch (_) {
           return false;
+        } finally {
+          ta?.remove();
         }
       }
     }
@@ -157,8 +158,9 @@
         event.stopPropagation();
 
         const texts = getAllChildAlertTextsForGroup(panel);
-        const payload = texts.join('\n');
-        const ok = payload ? await copyTextToClipboard(payload) : false;
+        const totalCount = parseGroupAlertCount(panel);
+        const complete = totalCount >= 2 && texts.length === totalCount;
+        const ok = complete && await copyTextToClipboard(texts.join('\n'));
         flashCopyButtonState(btn, ok, 'Внимание! Сначала раскрой и проверь!');
       });
 

@@ -956,7 +956,7 @@
             if (current().type === 'string') {
               const token = current();
               offset += 1;
-              args.push({ type: 'string', value: token.value, triple: token.triple });
+              args.push({ type: 'string', value: token.value, triple: token.triple, quote: token.quote });
             } else {
               const parsedArgument = parseAdditive();
               if (parsedArgument?.type === 'error') {
@@ -978,12 +978,13 @@
           if (
             args.length !== 4 ||
             args[0]?.type !== 'string' ||
-            args[0].triple !== true ||
+            args[0].triple !== true && args[0].quote !== '"' ||
             !isGraphDuration(args[1]) ||
             !isGraphDuration(args[2]) ||
             !isGraphDuration(args[3], true)
           ) return graphError('invalid_promras');
-          let query = String(args[0].value || '').trim();
+          const literal = args[0].triple ? args[0].value : promqlApi?.decodeBosunQueryString?.('"' + args[0].value + '"');
+          let query = literal?.trim();
           if (!query || query.length > MAX_PROM_QUERY_LENGTH) return graphError('invalid_promras');
           if (/\$[A-Za-z_]/.test(query)) {
             query = promqlApi?.substituteMatcherVariables?.(query, (name) => resolveMatcherString(name)) || '';

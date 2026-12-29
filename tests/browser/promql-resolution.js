@@ -428,8 +428,7 @@ alert synthetic.merge.rejected {
         current.payload.Groups.NeedAck[0].Children[0].State.Tags = quotedTagCases[index];
         malformedQuotedTags.push(await resolved(current));
       }
-      const quotedComma = fixture('synthetic.expr.a', 960, expr('up'));
-      quotedComma.payload.Groups.NeedAck[0].Children[0].State.Tags = 'host="a,b",env=test';
+      const quotedComma = fixture('synthetic.expr.a', 960, expr('up'), 'host="a,b",env=test');
       const validQuotedTags = await resolved(quotedComma);
       quotedComma.payload.Groups.NeedAck[0].Children[0].State.Tags = quotedTagCases[0];
       hooks.applyAlertsPayload(quotedComma.payload);
@@ -515,7 +514,7 @@ alert synthetic.merge.rejected {
     validQuotedTags: { query: outputFilter('up', { host: 'a,b', env: 'test' }), buttons: 1 },
     malformedQuotedRepaint: noExprAction,
     mergeActions: expectedMergeQueries.map((query) => ({ query, buttons: 1 })),
-    mergeConflict: { query: outputFilter(discriminatorBrowserCases[0].query, { host: 'node830', branch_axis: 'first' }), buttons: 1 },
+    mergeConflict: { query: '', buttons: 0 },
     rejectedMerge: noExprAction,
     malformedMergeTags: noExprAction,
     replacement: {

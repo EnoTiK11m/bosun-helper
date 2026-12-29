@@ -159,7 +159,11 @@
 
     function applyPriorityMarkers() {
       ensurePriorityActions();
-      const enabled = isFeatureEnabled('priorityAlerts') && snapshotState.alertDataIndexReady;
+      const rules = state.settingsSnapshot?.priorityRules?.exactAlertNames;
+      // Без точных правил ни одна строка не может быть приоритетной.
+      // Очистку прежних значков и меню оставляем, а чтение модели групп пропускаем.
+      const enabled = isFeatureEnabled('priorityAlerts') && snapshotState.alertDataIndexReady &&
+        Array.isArray(rules) && rules.length > 0;
       for (const { root, index, show } of [
         { root: getNeedsAckRoot(), index: null, show: enabled },
         {
@@ -169,7 +173,7 @@
         }
       ]) {
         const childPanels = getChildAlertPanels(root), domIdCounts = new Map();
-        for (const panel of childPanels) {
+        for (const panel of show ? childPanels : []) {
           const id = getPanelIdFromHeading(getChildHeading(panel));
           if (id) domIdCounts.set(id, (domIdCounts.get(id) || 0) + 1);
         }

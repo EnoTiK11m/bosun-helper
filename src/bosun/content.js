@@ -130,6 +130,8 @@
     followupDueAt: 0
   };
   let syncScopedDomObservers = () => {};
+  let suspendDomObservers = () => {};
+  let resumeDomObservers = () => {};
   let hiddenCount = 0;
 
   let dataRefreshInFlight = false;
@@ -146,6 +148,7 @@
   let lastUserActivityTs = Date.now();
   let lastKnownUrl = window.location.href;
   let topBarMountObserver = null;
+  let resumeTopBarMountObserver = false;
   let userCommentFilterEnabled = false;
   let acknowledgedCollapseEnabled = false;
   let soundAlertsEnabled = true;
@@ -241,8 +244,7 @@
     ambiguousChildKeys, groupHasOldNoNoteByKey, groupHasAnyNoteByKey,
     groupHasPriorityByKey, groupHasAnyUserCommentByKey, groupHasOldNoNoteBySubject,
     groupHasAnyNoteBySubject, groupHasPriorityBySubject, groupHasAnyUserCommentBySubject,
-    groupHasStrongIdentityBySubject, groupCountBySubject, grafanaQueryById,
-    grafanaQueryByKey, ambiguousGrafanaIds, ambiguousGrafanaKeys
+    groupHasStrongIdentityBySubject, groupCountBySubject, grafanaQueryById, ambiguousGrafanaIds
   } = snapshotState;
 
   const expectedExtensionClassStates = new WeakMap();
@@ -875,20 +877,15 @@
     return typeof result === 'string' ? result : '';
   }
 
-  function getGrafanaQueryForPanel(panel) {
+  function getGrafanaTargetForPanel(panel) {
     const heading = getChildHeading(panel);
-    if (!heading) return '';
-
+    if (!heading) return null;
     const panelId = getPanelIdFromHeading(heading);
-    if (panelId && ambiguousGrafanaIds.has(panelId)) return '';
-    if (panelId && grafanaQueryById.has(panelId)) {
-      return grafanaQueryById.get(panelId) || '';
-    }
+    return panelId && !ambiguousGrafanaIds.has(panelId) ? grafanaQueryById.get(panelId) || null : null;
+  }
 
-    const groupPanel = findParentGroupPanelForChild(panel);
-    const childKey = buildChildMarkerKeyFromHeading(heading, groupPanel);
-    if (childKey && ambiguousGrafanaKeys.has(childKey)) return '';
-    return childKey ? (grafanaQueryByKey.get(childKey) || '') : '';
+  function getGrafanaQueryForPanel(panel) {
+    return getGrafanaTargetForPanel(panel)?.query || '';
   }
 
   function ensureGrafanaQueryButton(panel) {
@@ -912,9 +909,16 @@
     btn.addEventListener('click', async (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const currentQuery = getGrafanaQueryForPanel(panel);
-      if (!currentQuery) return;
-      await grafanaHandoffApi.openQuery(currentQuery, btn);
+      const target = getGrafanaTargetForPanel(panel);
+      if (!target) return;
+      await grafanaHandoffApi.openQuery(target.query, btn, {
+        start: target.start,
+        isCurrent: () => {
+          const current = panel.isConnected && getGrafanaTargetForPanel(panel);
+          return current?.id === target.id && current?.alertKey === target.alertKey &&
+            current?.query === target.query && current?.start === target.start;
+        }
+      });
     });
 
     const copyButton = subjectNode.parentElement?.querySelector(`.${COPY_BUTTON_CLASS}`);
@@ -2182,12 +2186,9 @@
 
   function rebuildGrafanaQueryIndex(payload) {
     grafanaQueryById.clear();
-    grafanaQueryByKey.clear();
     ambiguousGrafanaIds.clear();
-    ambiguousGrafanaKeys.clear();
     const entries = [];
     const idCounts = new Map();
-    const keyCounts = new Map();
     const rejectedTransforms = new Map();
 
     for (const group of getAlertGroupsFromPayload(payload)) {
@@ -2199,37 +2200,37 @@
         const rawQuery = getRuleGraphRawQuery(child);
         const rawTags = child?.State?.Tags || child?.Tags || '';
         const alertKey = child?.State?.AlertKey || child?.AlertKey || '';
-        const transformed = rawQuery && promqlApi?.transformAlertQuery?.(rawQuery, rawTags, alertKey);
+        const conflictingKeys = child?.State?.AlertKey && child?.AlertKey && child.State.AlertKey !== child.AlertKey;
+        const transformed = !conflictingKeys && rawQuery && promqlApi?.transformAlertQuery?.(rawQuery, rawTags, alertKey);
         const query = transformed
           ? (transformed.ok ? transformed.query : '')
-          : applyAlertTagsToPromQuery(rawQuery, rawTags, alertKey);
+          : conflictingKeys ? '' : applyAlertTagsToPromQuery(rawQuery, rawTags, alertKey);
         // В диагностику попадают только ограниченные коды причин и счётчики, без данных экземпляров.
         if (transformed && !transformed.ok && /^[a-z_]{1,64}$/.test(transformed.reason || '')) {
           rejectedTransforms.set(transformed.reason, (rejectedTransforms.get(transformed.reason) || 0) + 1);
         }
-        const childId = child?.State?.Id != null ? String(child.State.Id) : null;
-        const childKey = buildChildMarkerKeyFromData(child, group);
+        const idText = String(child?.State?.Id ?? '');
+        const childId = /^[1-9]\d{0,15}$/.test(idText) && Number.isSafeInteger(Number(idText)) ? idText : null;
         entries.push({
           childId,
-          childKey,
-          query
+          query,
+          alertKey,
+          start: typeof child?.State?.Start === 'string' ? child.State.Start : ''
         });
         if (childId) idCounts.set(childId, (idCounts.get(childId) || 0) + 1);
-        if (childKey) keyCounts.set(childKey, (keyCounts.get(childKey) || 0) + 1);
       }
     }
 
     for (const entry of entries) {
-      const unsafe = (entry.childId && idCounts.get(entry.childId) > 1) ||
-        (entry.childKey && keyCounts.get(entry.childKey) > 1);
-      if (unsafe) {
-        if (entry.childId) ambiguousGrafanaIds.add(entry.childId);
-        if (entry.childKey) ambiguousGrafanaKeys.add(entry.childKey);
+      if (!entry.childId) continue;
+      if (idCounts.get(entry.childId) > 1) {
+        ambiguousGrafanaIds.add(entry.childId);
         continue;
       }
       if (!entry.query) continue;
-      if (entry.childId) grafanaQueryById.set(entry.childId, entry.query);
-      if (entry.childKey) grafanaQueryByKey.set(entry.childKey, entry.query);
+      grafanaQueryById.set(entry.childId, {
+        id: entry.childId, query: entry.query, alertKey: entry.alertKey, start: entry.start
+      });
     }
     if (rejectedTransforms.size) {
       reportDiagnostics('grafana-query-transform-rejected', Array.from(rejectedTransforms)
@@ -2278,7 +2279,11 @@
     const readError = alertNoteStateApi?.getReadStatus() === 'error';
     const view = getAlertNoteSnapshot();
     const unverified = alertMarkersFromCache || readError || !view || view.complete === false;
-    const text = label + (readError ? ' — ошибка обновления, состояние не проверено' : unverified ? ' — состояние не проверено' : '');
+    const text = label + (alertMarkersFromCache ? ' — восстановлено из кеша, состояние не проверено'
+      : readError ? ' — ошибка обновления, последнее известное состояние не проверено'
+        : view?.freshness === 'stale' ? ' — устаревший ответ, состояние не проверено'
+          : view?.freshness === 'partial' ? ' — данные неполные, состояние не проверено'
+            : unverified ? ' — состояние не проверено' : '');
     if (icon.title !== text) icon.title = text;
     if (icon.getAttribute('aria-label') !== text) icon.setAttribute('aria-label', text);
     if (unverified) {
@@ -2407,12 +2412,14 @@
   }
   function resolveGroupState(groupPanel, domIdCounts = null) {
     if (!getNeedsAckRoot()?.contains(groupPanel)) return 'none';
+    const snapshot = getAlertNoteSnapshot();
+    // Если в разделе нет ни одного отображаемого Note, сверка AngularJS не изменит цвет группы.
+    if (snapshot?.hasDisplayNote === false) return 'warning';
     let record;
     try { record = resolveModelGroupRecord(groupPanel, null, true); }
     catch (_) { reportDiagnostics('note-group-identity-failed', 'reader-error'); return 'warning'; }
     if (record === false) return 'warning';
     if (record) {
-      const snapshot = getAlertNoteSnapshot();
       if (!snapshot) return 'warning';
       const visible = getGroupChildPanels(groupPanel);
       if (visible.some(panel => {
@@ -2812,7 +2819,11 @@
     const previousTrackerPermission = newAlertTrackerMutationAllowed;
     newAlertTrackerMutationAllowed = trackerOwner;
     try {
-      needAckBaselineApi?.process?.(payload);
+      const noteSnapshot = getAlertNoteSnapshot(payload);
+      needAckBaselineApi?.process?.(payload, {
+        complete: noteSnapshot?.sourceComplete,
+        notify: trackerOwner
+      });
     } finally {
       newAlertTrackerMutationAllowed = previousTrackerPermission;
     }
@@ -2956,11 +2967,15 @@
         }
       }
     });
-    syncScopedDomObservers = observerOwner.sync;
-
-    observerOwner.observeDiscovery(() => document.body, processDiscoveryMutations);
-
-    syncScopedDomObservers();
+    syncScopedDomObservers = () => {
+      if (!startupLifecycle.suspended && !startupLifecycle.destroyed) observerOwner.sync();
+    };
+    suspendDomObservers = observerOwner.disconnect;
+    resumeDomObservers = () => {
+      observerOwner.observeDiscovery(() => document.body, processDiscoveryMutations);
+      syncScopedDomObservers();
+    };
+    resumeDomObservers();
   }
 
   function scheduleStartupFollowup() {
@@ -3033,6 +3048,9 @@
     window.addEventListener('pagehide', (event) => {
       persistNoteActionStateToSession();
       startupLifecycle.suspended = true;
+      suspendDomObservers();
+      resumeTopBarMountObserver ||= Boolean(topBarMountObserver);
+      disconnectTopBarMountObserver();
       if (event?.persisted !== true) {
         startupLifecycle.destroyed = true;
         startupLifecycle.followupPending = false;
@@ -3051,7 +3069,15 @@
     });
     window.addEventListener('pageshow', (event) => {
       if (event?.persisted !== true || startupLifecycle.destroyed) return;
+      const wasSuspended = startupLifecycle.suspended;
       startupLifecycle.suspended = false;
+      if (wasSuspended) {
+        resumeDomObservers();
+        if (resumeTopBarMountObserver) {
+          resumeTopBarMountObserver = false;
+          scheduleTopBarMount();
+        }
+      }
       expireRestoredNoteMarkers();
       void noteLedgerClient?.start();
       void noteActionLedgerClient?.start();

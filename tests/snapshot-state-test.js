@@ -13,8 +13,7 @@ const collections = ['childOldNoNoteById', 'childOldNoNoteByKey', 'childHasNoteB
   'ambiguousChildIds', 'ambiguousChildKeys', 'groupHasOldNoNoteByKey', 'groupHasAnyNoteByKey',
   'groupHasPriorityByKey', 'groupHasAnyUserCommentByKey', 'groupHasOldNoNoteBySubject',
   'groupHasAnyNoteBySubject', 'groupHasPriorityBySubject', 'groupHasAnyUserCommentBySubject',
-  'groupHasStrongIdentityBySubject', 'groupCountBySubject', 'grafanaQueryById', 'grafanaQueryByKey',
-  'ambiguousGrafanaIds', 'ambiguousGrafanaKeys'];
+  'groupHasStrongIdentityBySubject', 'groupCountBySubject', 'grafanaQueryById', 'ambiguousGrafanaIds'];
 const plain = value => JSON.parse(JSON.stringify(value));
 const cacheMaps = ['childOldNoNoteById', 'childOldNoNoteByKey', 'childHasNoteById', 'childHasNoteByKey',
   'childHasUserCommentById', 'childHasUserCommentByKey', 'groupHasOldNoNoteByKey', 'groupHasAnyNoteByKey',
@@ -307,7 +306,7 @@ if (require.main === module) {
   const context = {}; vm.runInNewContext(fs.readFileSync(path.join(root, 'src/bosun/snapshot-state.js'), 'utf8'), context);
   const create = context.BosunHelperSnapshotState.createSnapshotState;
   const first = create({ Map, Set }), second = create({ Map, Set });
-  assert.strictEqual(Object.keys(first).length, 32);
+  assert.deepStrictEqual(Object.keys(first).sort(), [...scalars, ...collections].sort());
   for (const name of collections) {
     assert.notStrictEqual(first[name], second[name]);
     assert.throws(() => { first[name] = new Map(); }, TypeError);

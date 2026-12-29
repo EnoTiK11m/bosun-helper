@@ -35,9 +35,7 @@
       groupHasStrongIdentityBySubject: { value: new Map(), enumerable: true },
       groupCountBySubject: { value: new Map(), enumerable: true },
       grafanaQueryById: { value: new Map(), enumerable: true },
-      grafanaQueryByKey: { value: new Map(), enumerable: true },
       ambiguousGrafanaIds: { value: new Set(), enumerable: true },
-      ambiguousGrafanaKeys: { value: new Set(), enumerable: true }
     });
     return state;
   }

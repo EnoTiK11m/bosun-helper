@@ -12,6 +12,7 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
       grafanaHost: 'grafana.example.test',
       grafanaPanelUrl: 'https://grafana.example.test/d/test?editPanel=1'
     };
+    globalThis.BosunHelperGrafanaHandoff = { createGrafanaHandoff: () => ({ openQuery() {} }) };
     ${promqlSource}
     ${contentSource}
     const hooks = globalThis.__BosunHelperBrowserTest;
@@ -89,18 +90,27 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
     root.appendChild(uniquePanel);
     document.body.appendChild(root);
     hooks.ensureGrafanaQueryButtons();
+    const uniqueButtonCount = root.querySelectorAll('.bosun-grafana-query-btn').length;
+    hooks.rebuildGrafanaQueryIndex({ Groups: { NeedAck: [{ Subject: 'same group', Children: [
+      { Subject: 'same child', Ago: '1m', Expr: "promras('''unique_subject''')" },
+      { AlertKey: 'first{}', State: { Id: 77, AlertKey: 'second{}', Expr: "promras('''misbound_metric''')" } }
+    ] }] } });
     return {
       duplicateIdQuery,
       duplicateKeyQuery,
       grafanaDefaultEnabled: hooks.isFeatureEnabled('grafanaIntegration'),
-      uniqueButtonCount: root.querySelectorAll('.bosun-grafana-query-btn').length
+      uniqueButtonCount,
+      uniqueSubjectQuery: hooks.getGrafanaQueryForPanel(duplicateKeyPanel),
+      conflictingChildKeyQuery: hooks.getGrafanaQueryForPanel(uniquePanel)
     };
   })()`);
   assert.deepStrictEqual(ambiguousGrafanaIdentityResult, {
     duplicateIdQuery: '',
     duplicateKeyQuery: '',
     grafanaDefaultEnabled: true,
-    uniqueButtonCount: 1
+    uniqueButtonCount: 1,
+    uniqueSubjectQuery: '',
+    conflictingChildKeyQuery: ''
   });
 
   const ageStrongIdentityResult = await evaluate(client, `(() => {

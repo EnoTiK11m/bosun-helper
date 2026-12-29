@@ -1,6 +1,23 @@
 (() => {
   'use strict';
 
+  const diagnosticLabels = new Set([
+    'on', 'off', 'toggle=off', 'unverified-snapshot', 'snapshot-unavailable',
+    'coordination-restored', 'leader', 'reader-error', 'editing', 'text-selection',
+    'page-hidden', 'reloading page after idle timeout', 'alerts payload received'
+  ]);
+  const boundedNumbers = /^(?:(?:ids|previous|confirmation|new|total)=\d+(?:\/\d+)?)(?:,\s*(?:ids|previous|confirmation|new|total)=\d+(?:\/\d+)?)*$/;
+  const safeEventName = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,79}$/.test(value) ? value : 'unknown';
+  const safeDetails = value => {
+    if (typeof value !== 'string' || value.length > 240) return '';
+    // В проекцию лога допускаются только причины из кода и числовые счётчики.
+    // Текст исключения может содержать URL, ключ инцидента или значение настройки.
+    if (diagnosticLabels.has(value) || boundedNumbers.test(value) ||
+      /^(?:read|write|receipt):(?:schema|storage|busy|expired|capacity|sender|origin|transport)$/.test(value) ||
+      /^kind=(?:soft|alert)(?:, via=lock)?$/.test(value)) return value;
+    return '';
+  };
+
   function createDiagnostics(options) {
     const {
       modalId,
@@ -52,17 +69,17 @@
       if (!window?.localStorage) return;
       try {
         const raw = window.localStorage.getItem(logStorageKey);
-        if (!raw) return;
+        if (!raw || raw.length > 512 * 1024) return;
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return;
         logEntries = parsed
+          .slice(-maxEntries)
           .filter((entry) => entry && typeof entry === 'object')
           .map((entry) => ({
-            time: String(entry.time || ''),
-            event: String(entry.event || 'unknown'),
-            details: String(entry.details || '')
-          }))
-          .slice(-maxEntries);
+            time: typeof entry.time === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(entry.time) ? entry.time : '',
+            event: safeEventName(entry.event),
+            details: safeDetails(entry.details)
+          }));
       } catch (err) {
         console.warn('[Bosun plugin] Failed to restore diagnostics log from localStorage:', err);
       }
@@ -115,8 +132,8 @@
     function appendLog(eventName, details = '') {
       logEntries.push({
         time: formatTimestamp(new Date()),
-        event: String(eventName || 'unknown'),
-        details: String(details || '')
+        event: safeEventName(eventName),
+        details: safeDetails(details)
       });
       if (logEntries.length > maxEntries) {
         logEntries = logEntries.slice(-maxEntries);
@@ -128,7 +145,7 @@
     function report(eventName, details = '') {
       if (!getEnabled()) return;
       appendLog(eventName, details);
-      console.debug('[Bosun plugin][diag]', eventName, details);
+      console.debug('[Bosun plugin][diag]', safeEventName(eventName), safeDetails(details));
     }
 
     function clear() {

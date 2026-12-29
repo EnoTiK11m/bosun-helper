@@ -67,6 +67,9 @@ module.exports = async function runCopyAssertions({ client, copySource }) {
       child.querySelector('.child').textContent = ' changed child ';
       await clickAndWait(group.querySelector('.bosun-copy-all-alerts-btn'));
       const copiedBubbled = bubbled;
+      group.querySelector('.child').remove();
+      await clickAndWait(group.querySelector('.bosun-copy-all-alerts-btn'));
+      const partialTitle = group.querySelector('.bosun-copy-all-alerts-btn').title;
       for (const node of group.querySelectorAll('.child')) node.remove();
       await clickAndWait(group.querySelector('.bosun-copy-all-alerts-btn'));
       const emptyTitle = group.querySelector('.bosun-copy-all-alerts-btn').title;
@@ -115,7 +118,7 @@ module.exports = async function runCopyAssertions({ client, copySource }) {
       win.dispatchEvent(new win.PageTransitionEvent('pageshow', { persisted: true }));
       active.installSelectionGuard(); active.installSelectionCopySanitizer();
       return { inert, dom, writes, feedback, prevented, copiedBubbled,
-        emptyTitle, allRemoved, featureOff, installed, sanitized, copyPrevented: copy.defaultPrevented,
+        emptyTitle, partialTitle, allRemoved, featureOff, installed, sanitized, copyPrevented: copy.defaultPrevented,
         thresholdClick, dragClick, afterMouseup, outsidePrevented: outside.defaultPrevented,
         fallbackPrevented: fallback.defaultPrevented, flags: [win.__bosunSelectionGuardInstalled, win.__bosunSelectionCopySanitizerInstalled] };
     } finally { frame.remove(); }
@@ -124,10 +127,11 @@ module.exports = async function runCopyAssertions({ client, copySource }) {
     type: 'button', title: 'Скопировать текст алерта', text: 'Копировать', unselectable: 'on' });
   assert.strictEqual(result.inert, true);
   assert.deepStrictEqual(result.writes, ['changed subject', 'changed child\nchild two', 'Alpha\nBeta']);
-  assert.deepStrictEqual(result.feedback, [1200, 1200, 2500, 0]);
+  assert.deepStrictEqual(result.feedback, [1200, 1200, 2500, 2500, 0]);
   assert.strictEqual(result.prevented, true);
   assert.strictEqual(result.copiedBubbled, 0);
   assert.strictEqual(result.emptyTitle, 'Внимание! Сначала раскрой и проверь!');
+  assert.strictEqual(result.partialTitle, result.emptyTitle, 'Incomplete render must not copy a subset as the whole group');
   assert.strictEqual(result.allRemoved, true);
   assert.strictEqual(result.featureOff, true);
   assert.deepStrictEqual(result.installed, [['mousedown', true], ['mousemove', true], ['mouseup', true], ['click', true], ['copy', true]]);

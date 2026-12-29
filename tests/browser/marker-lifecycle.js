@@ -368,15 +368,17 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
       hooks.applySettingsSnapshot(settings, { initial: true });
       const row = { Alert: 'synthetic.private.alert', AlertKey: 'synthetic.private.alert{host=private-canary}',
         Subject: 'private-subject-canary', Ago: '1m', State: { Id: 8101, Alert: 'synthetic.private.alert',
+          AlertKey: 'synthetic.private.alert{host=private-canary}',
           Actions: [{ Type: 'Note', User: 'private-user-canary', Message: 'private-note-canary' }] } };
       const ackRow = { ...row, Alert: 'synthetic.ack', AlertKey: 'synthetic.ack{host=private-canary}',
-        State: { Id: 8101, Alert: 'synthetic.ack', Actions: [] } };
+        State: { Id: 8102, Alert: 'synthetic.ack', Actions: [] } };
       function mount(section) {
         const root = doc.createElement('div'); root.setAttribute('ts-ack-group', 'schedule.Groups.' + section);
         root.innerHTML = '<div class="panel-group"><div class="panel"><div class="panel-heading"><h4 class="panel-title">' +
           '<span ng-bind="group.Subject">DOM group</span></h4></div><div class="panel-body">' +
           '<div class="panel" ng-repeat="child in group.Children"><div class="panel-heading"><h4 class="panel-title">' +
-          '<span ng-show="state.Id">#8101</span><span ng-bind="child.Subject || child.AlertKey">private-subject-canary</span>' +
+          '<span ng-show="state.Id">#' + (section === 'NeedAck' ? '8101' : '8102') +
+          '</span><span ng-bind="child.Subject || child.AlertKey">private-subject-canary</span>' +
           '<span ts-since="child.Ago">1m</span></h4></div></div></div></div></div>';
         doc.body.appendChild(root);
         return { root, group: root.querySelector('.panel'), child: root.querySelector('[ng-repeat]') };
@@ -394,6 +396,10 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
       };
       const pair = () => [state(need.group), state(need.child)];
       const details = {};
+      const conflicted = payload();
+      conflicted.Groups.Acknowledged[0].Children = [{ ...ackRow, State: { ...ackRow.State, Id: 8101 } }];
+      hooks.applyAlertsPayload(conflicted, { source: 'follower' });
+      details.crossSectionDuplicate = pair();
       apply(); details.initial = pair();
       apply(); hooks.runDomRefreshPass({ preserveExistingOnNone: true }); details.sameSnapshot = pair();
       hooks.startObserver();
@@ -497,9 +503,15 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     assert.deepStrictEqual(result.noteRemoved, [[false, true, true], [false, true, true]]);
     assert.deepStrictEqual(result.priorityRemoved, [[false, false, false], [true, false, false]]);
     assert.strictEqual(result.selectiveWarningRestored, true);
-    for (const conflict of result.nameConflicts) {
-      assert.deepStrictEqual(conflict, [[false, false, false], [true, false, false]], 'Structured name conflicts fail closed');
-    }
+    assert.deepStrictEqual(result.crossSectionDuplicate, [[false, true, true], [false, true, true]],
+      'A duplicate ID across sections cannot prove Note');
+    assert.deepStrictEqual(result.nameConflicts, [
+      [[false, false, false], [true, false, false]],
+      [[false, false, false], [true, false, false]],
+      [[false, false, false], [false, false, false]],
+      [[false, false, false], [false, false, false]],
+      [[false, false, false], [false, false, false]]
+    ], 'Conflicting identity keys suppress Note and independent name conflicts suppress priority only');
     assert.deepStrictEqual(result.duplicateSnapshot, [[false, false, false], [false, false, false]]);
     assert.strictEqual(result.duplicateDomNote, 'warning');
     assert.deepStrictEqual(result.mixedUnknown, [false, false, false]);

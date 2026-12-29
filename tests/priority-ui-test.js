@@ -76,9 +76,14 @@ function fixture() {
   assert.equal(h.title.markers.length, 1);
   h.api.ensurePriorityMarker(h.title, false, false);
   assert.equal(h.title.markers.length, 0);
+  h.snapshot.priorityRules.exactAlertNames = [h.name];
   h.api.applyPriorityMarkers();
   assert.equal(h.title.markers.length, 1);
   assert.deepEqual(h.trace.at(-1), ['compact'], 'Compact must reconcile after all Priority rendering');
+  h.snapshot.priorityRules.exactAlertNames = [];
+  h.api.applyPriorityMarkers();
+  assert.equal(h.title.markers.length, 0, 'Removing the last rule must remove the existing flag');
+  assert.equal(h.buttons.length, 1, 'An empty rule list must keep the add command available');
   h.enabled = false;
   h.api.applyPriorityMarkers();
   assert.equal(h.title.markers.length, 0);

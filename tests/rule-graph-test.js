@@ -457,6 +457,10 @@ async function run() {
   assert.strictEqual(api.resolveAlertGraph(unsupportedConfig, 'synthetic.invalid').reason, 'invalid_promras');
   assert.strictEqual(api.resolveAlertGraph(unsupportedConfig, 'synthetic.interpolation').reason, 'unresolved_variable');
   assert.strictEqual(api.resolveAlertGraph(unsupportedConfig, 'synthetic.forward').reason, 'unresolved_variable');
+  const nativeQuotedQuery = 'sum by (host) (synthetic_signal{kind="a b"})';
+  const nativeQuotedRule = alertRule('synthetic.quoted',
+    `  $usage_graph = promras(${JSON.stringify(nativeQuotedQuery)}, "1s", "4s", "")\n  warn = 1`);
+  assert.strictEqual(api.resolveAlertGraph(nativeQuotedRule, 'synthetic.quoted').query, nativeQuotedQuery);
 
   const slashNameConfig = alertRule('synthetic.team/service', `  $usage_graph = ${promras('service_total')}\n  warn = 1`);
   assert.strictEqual(api.resolveAlertGraph(slashNameConfig, 'synthetic.team/service').query, 'service_total');

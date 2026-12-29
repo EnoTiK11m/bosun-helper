@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const { evaluate } = require('./harness/cdp-client');
+const { collections } = require('../snapshot-state-test');
 
 module.exports = async function runSnapshotStateAssertions({ client, contentSource, alertsDataSource, needAckSeveritySource }) {
   const result = await evaluate(client, `(async () => {
@@ -54,14 +55,14 @@ module.exports = async function runSnapshotStateAssertions({ client, contentSour
       const query = hooks.getGrafanaQueryForPanel(win.document.createElement('div'));
       win.history.pushState({}, '', '/action?type=ack'); hooks.handleRouteChange(); states.push(generations());
       const clear = owner.latestAlertsPayload === null && owner.alertDataIndexReady === false;
-      return { states, references: Object.keys(references).length, identity: identity(), firstNote, repeated, payloadReference, follower,
+      return { states, references: Object.keys(references).sort(), identity: identity(), firstNote, repeated, payloadReference, follower,
         restored, hides, ordinaryHide, ambiguous, query, clear };
     } finally {
       frame.remove(); if (previous === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, previous);
     }
   })()`);
   assert.deepStrictEqual(result.states, [[0, 0], [0, 1], [0, 2], [1, 3], [1, 3], [1, 4], [2, 5]]);
-  assert.strictEqual(result.references, 24);
+  assert.deepStrictEqual(result.references, collections.slice().sort());
   for (const name of ['identity', 'firstNote', 'repeated', 'payloadReference', 'follower', 'ordinaryHide', 'ambiguous', 'clear']) assert.strictEqual(result[name], true, name);
   assert.deepStrictEqual(result.restored, { restored: false, note: false, warning: false }, 'Late cache must not overwrite the fresh Note view');
   assert.deepStrictEqual(result.hides, [true, true]);

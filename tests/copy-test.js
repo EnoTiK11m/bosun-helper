@@ -51,6 +51,8 @@ async function main() {
   assert.strictEqual(await api.copyTextToClipboard('denied'), false);
   throwExec = true;
   assert.strictEqual(await api.copyTextToClipboard('error'), false);
+  assert.deepStrictEqual(fallback.slice(-4), [['readonly', ''], 'error', 'select', 'remove'],
+    'A thrown execCommand must leave no fallback node');
   const button = { dataset: {}, title: 'original title', textContent: 'Копировать' };
   api.flashCopyButtonState(button, true);
   const firstId = Number(button.dataset.flashTimer);

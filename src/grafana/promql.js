@@ -169,10 +169,10 @@
     return parseAlertTagsStrict(rawTags, alertKey).tags;
   }
 
-  function parsePromrasCallTail(source, startIndex) {
+  function parsePromrasCallTail(source, startIndex, allowShortForm) {
     let index = startIndex;
     while (/\s/.test(source[index] || '')) index += 1;
-    if (source[index] === ')') return { valid: true, endIndex: index + 1 };
+    if (source[index] === ')') return { valid: allowShortForm, endIndex: index + 1 };
     if (source[index] !== ',') return { valid: false, endIndex: index };
 
     index += 1;
@@ -256,6 +256,15 @@
     return { valid: false, endIndex: index };
   }
 
+  function decodeBosunQueryString(quoted) {
+    if (typeof quoted !== 'string' || quoted[0] !== '"' || quoted.length > MAX_EXPR_LENGTH) return '';
+    try {
+      return JSON.parse(quoted);
+    } catch (_) {
+      return '';
+    }
+  }
+
   function extractPromrasQuery(expr) {
     if (
       typeof expr !== 'string' ||
@@ -320,15 +329,24 @@
       if (source[cursor] !== '(') continue;
       cursor += 1;
       while (/\s/.test(source[cursor] || '')) cursor += 1;
-      if (source.slice(cursor, cursor + 3) !== "'''") return '';
-      const queryStart = cursor + 3;
-      const queryEnd = source.indexOf("'''", queryStart);
-      if (queryEnd < 0) return '';
-      cursor = queryEnd + 3;
-      const tail = parsePromrasCallTail(source, cursor);
+      const triple = source.slice(cursor, cursor + 3) === "'''";
+      let rawQuery;
+      if (triple) {
+        const queryEnd = source.indexOf("'''", cursor + 3);
+        if (queryEnd < 0) return '';
+        rawQuery = source.slice(cursor + 3, queryEnd);
+        cursor = queryEnd + 3;
+      } else {
+        // Штатный Expr сериализует первый аргумент в двойных кавычках.
+        const quoted = /^"(?:[^"\\\r\n]|\\[^\r\n])*"/.exec(source.slice(cursor))?.[0];
+        rawQuery = decodeBosunQueryString(quoted);
+        if (!rawQuery) return '';
+        cursor += quoted.length;
+      }
+      const tail = parsePromrasCallTail(source, cursor, triple);
       if (!tail.valid) return '';
 
-      const query = source.slice(queryStart, queryEnd).trim();
+      const query = rawQuery.trim();
       if (!query || query.length > MAX_PROM_QUERY_LENGTH) return '';
       if (!seen.has(query)) {
         seen.add(query);
@@ -883,6 +901,12 @@
     if (!analysis.ok) return rejected(analysis.reason);
     const parsed = parseAlertTagsStrict(rawTags, alertKey);
     if (!parsed.valid) return rejected('invalid_alert_tags');
+    if (rawTags && typeof alertKey === 'string' && alertKey.includes('{')) {
+      const keyTags = parseAlertTagsStrict('', alertKey);
+      const byName = new Map(parsed.tags.map(({ name, value }) => [name, value]));
+      if (!keyTags.valid || keyTags.tags.length !== byName.size ||
+        keyTags.tags.some(({ name, value }) => byName.get(name) !== value)) return rejected('conflicting_alert_tags');
+    }
     if (!parsed.tags.length) return { ok: true, query, reason: '', strategy: 'unchanged' };
     if (analysis.type !== 'vector') return rejected('non_vector_output');
     if (parsed.tags.some(({ name }) => analysis.excludedLabels.includes(name) ||
@@ -905,6 +929,7 @@
   globalThis.BosunHelperPromQL = {
     escapePromLabelValue,
     parseAlertTags,
+    decodeBosunQueryString,
     extractPromrasQuery,
     substituteMatcherVariables,
     analyzePromQuery,

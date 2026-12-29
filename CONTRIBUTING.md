@@ -19,6 +19,7 @@ npm test
 npm run test:browser
 npm run test:mv3
 npm run check
+npm run check:docs
 ```
 
 Рекомендуется Node.js 22+ и Chromium (Chrome или Edge). Установка npm-зависимостей и сборщик не нужны. При необходимости укажите браузер переменной `BOSUN_HELPER_BROWSER`. Настройка расширения описана в [README](README.md).
@@ -48,6 +49,6 @@ npm run check
 
 `npm run prepare-commit` восстанавливает публичные значения из примера и не добавляет изменения в Git index. Сначала сохраните свою локальную конфигурацию; команда заменяет текущие рабочие значения в отслеживаемых файлах.
 
-Проверьте подготовленный набор файлов через `npm run check:publish`. Локальные Git hooks можно установить командой `npm run hooks:install`. Не отключайте публикационные проверки для обхода предупреждений.
+Проверьте подготовленный набор файлов через `npm run check:publish`, а локальную историю через `npm run check:history`. Локальные Git hooks устанавливаются командой `npm run hooks:install`. Публичные результаты проверок записывайте в [историю изменений](CHANGELOG.md) и [дорожную карту](ROADMAP.md).
 
 Для сообщений об уязвимостях следуйте [SECURITY.md](SECURITY.md).

@@ -29,11 +29,20 @@
     }
 
     function observeDiscovery(getRoot, callback) {
-      discoveryObserver = new MutationObserver(callback);
-      discoveryObserver.observe(getRoot(), { childList: true, subtree: true });
+      if (discoveryObserver) return;
+      const observer = new MutationObserver(callback);
+      observer.observe(getRoot(), { childList: true, subtree: true });
+      discoveryObserver = observer;
     }
 
-    return { sync, observeDiscovery };
+    function disconnect() {
+      discoveryObserver?.disconnect();
+      discoveryObserver = null;
+      for (const { observer } of scopedObservers.values()) observer.disconnect();
+      scopedObservers.clear();
+    }
+
+    return { sync, observeDiscovery, disconnect };
   }
 
   function createMutationProcessor({

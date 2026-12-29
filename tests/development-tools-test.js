@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { checkDocs, fingerprint, safe, status, receiptPath } = require('../scripts/project-tools');
-const { scanIndex, scanPush, scanRevisions, scanText, forbidden } = require('../scripts/publication-guard');
+const { scanIndex, scanPush, scanRevisions, scanHistory, scanText, forbidden } = require('../scripts/publication-guard');
 const { install } = require('../scripts/install-git-hooks');
 const repository = path.resolve(__dirname, '..');
 const roots = [];
@@ -58,6 +58,20 @@ try {
   write(docs, 'docs/ROADMAP.md', roadmap);
   write(docs, '.worklogs/topic.md', '- Проверки: FAIL\n'); assert.ok(checkDocs(docs).errors.length);
   write(docs, '.worklogs/topic.md', '- Проверки: PASS — synthetic verification\n');
+  const publicDocs = workspace();
+  write(publicDocs, 'manifest.json', '{"version":"2.0.6"}');
+  write(publicDocs, 'package.json', '{"version":"2.0.6"}');
+  const publicLog = '## Текущая версия — 2.0.6\n## Не выпущено\n## 2.0.6\n### Проверка 2.0.6\n- Проверки: PASS — проверка расширения.\n## 2.0.5\n';
+  const publicRoadmap = roadmap.replace('../.worklogs/topic.md', 'CHANGELOG.md#проверка-206');
+  write(publicDocs, 'CHANGELOG.md', publicLog); write(publicDocs, 'ROADMAP.md', publicRoadmap);
+  assert.deepEqual(checkDocs(publicDocs).errors, []);
+  const docsFingerprint = fingerprint(publicDocs, 'check:docs');
+  write(publicDocs, 'CHANGELOG.md', publicLog.replace('PASS — проверка расширения.', 'FAIL'));
+  assert.ok(checkDocs(publicDocs).errors.length, 'Public evidence must require an actual passing result');
+  assert.notEqual(fingerprint(publicDocs, 'check:docs'), docsFingerprint);
+  write(publicDocs, 'CHANGELOG.md', publicLog);
+  write(publicDocs, 'ROADMAP.md', publicRoadmap.replace('проверка-206', 'проверка-205'));
+  assert.ok(checkDocs(publicDocs).errors.length, 'Public roadmap must link a known verification section');
   const before = fingerprint(docs, 'test'); write(docs, 'src/new.js', 'changed'); assert.notEqual(fingerprint(docs, 'test'), before);
   const output = []; const originalLog = console.log;
   console.log = line => output.push(line);
@@ -181,6 +195,9 @@ try {
   assert.equal(scanPush(history, line(translatedTip, publishedTip)).size, 0,
     'Message-only rewrite of published historical trees must allow exactly the three old docs');
   assert.ok(scanRevisions(history, [translatedBase]).has('forbidden-publication-path'), 'Standalone history audit remains strict');
+  assert.ok(scanHistory(history, [publishedBase]).has('forbidden-publication-path'), 'Matching names alone are not proof of the audited public history');
+  assert.ok(scanRevisions(history, [publishedBase], new Set(), new Set(), new Set([publishedBase])).has('forbidden-publication-path'),
+    'Different blobs at an old public path must still be rejected');
   assert.ok(scanPush(history, line(translatedTip)).has('forbidden-publication-path'), 'New refs have no published baseline');
   assert.ok(scanPush(history, line(translatedTip, publishedTip) +
     `refs/heads/new ${translatedTip} refs/heads/new ${zeros}\n`).has('forbidden-publication-path'),

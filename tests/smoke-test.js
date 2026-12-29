@@ -694,6 +694,13 @@ assert.strictEqual(
   'sum(rate(http_requests_total[5m])) by (service)',
   'Canonical four-argument Bosun promras calls must expose their PromQL'
 );
+{
+  const nativeQuery = 'sum by (host,zone) (synthetic_signal{kind="a b"})';
+  const nativeExpr = 'avg(promras(' + JSON.stringify(nativeQuery) + ', "1s", "4s", "")) >= 1';
+  assert.equal(promqlApi.extractPromrasQuery(nativeExpr), nativeQuery, 'Public Bosun serializes the first argument with double quotes');
+  assert.equal(promqlApi.extractPromrasQuery('promras("up")'), '', 'Double-quoted literals require the actual Bosun arity');
+  assert.equal(promqlApi.extractPromrasQuery('promras("up\\q", "1s", "4s", "")'), '', 'Unknown escape sequences do not produce a query');
+}
 assert.strictEqual(
   promqlApi.extractPromrasQuery(
     "promras('''up''', $step, duration(\"2h\", 1), \"\")"
@@ -959,6 +966,89 @@ function createBaselineHarness(options = {}) {
     }
   });
   return { api, events };
+}
+
+{
+  const listeners = new Map(), intervals = new Map();
+  const document = { visibilityState: 'visible', activeElement: null,
+    addEventListener: (type, cb) => listeners.set(type, cb),
+    removeEventListener: type => listeners.delete(type) };
+  let time = 0, lastActive = 0, reloads = 0, next = 0, selected = '', enabled = true;
+  const window = { location: { href: 'https://localhost/', reload: () => { reloads++; } },
+    getSelection: () => selected,
+    addEventListener: document.addEventListener, removeEventListener: document.removeEventListener };
+  const scope = vm.createContext({ window, document, Date: { now: () => time },
+    setInterval: callback => { intervals.set(++next, callback); return next; },
+    clearInterval: id => intervals.delete(id) });
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/bosun/activity.js'), 'utf8'), scope);
+  const tracker = scope.BosunSilenceHiderActivity.createActivityTracker({
+    pageUtils: { isDashboardHome: () => true },
+    getAutoRefreshEnabled: () => enabled, getAutoRefreshIdleSeconds: () => 10,
+    getLastUserActivityTs: () => lastActive, setLastUserActivityTs: ts => { lastActive = ts; },
+    getLastKnownUrl: () => window.location.href
+  });
+  tracker.installUserActivityTracking();
+  tracker.startAutoRefreshLoop(() => {});
+  const tick = () => { for (const action of intervals.values()) action(); };
+  document.visibilityState = 'hidden';
+  listeners.get('visibilitychange')();
+  assert.equal(intervals.size, 0);
+  time += 3600_000; // Скачок часов после приостановки вкладки.
+  tick();
+  document.visibilityState = 'visible';
+  listeners.get('visibilitychange')();
+  tracker.startAutoRefreshLoop();
+  tick(); assert.equal(reloads, 0); assert.equal(intervals.size, 1);
+  time += 10_000; selected = 'operator selection';
+  tick(); assert.equal(reloads, 0); assert.equal(lastActive, time);
+  time += 10_000; selected = ''; document.activeElement = { matches: () => true };
+  tick(); assert.equal(reloads, 0);
+  time += 10_000; document.activeElement = null; enabled = false;
+  tick(); assert.equal(reloads, 0);
+  enabled = true; tick(); assert.equal(reloads, 1);
+  tracker.destroy();
+  assert.equal(intervals.size, 0); assert.equal(listeners.size, 0);
+}
+
+{
+  const oldStorage = context.window.localStorage;
+  const stored = [];
+  context.window.localStorage = {
+    getItem: () => JSON.stringify([{ time: '2026-01-01 01:02:03', event: 'refresh-failed',
+      details: 'legacy diagnostic has a synthetic-secret' }]),
+    setItem: (_key, value) => stored.push(JSON.parse(value))
+  };
+  const log = context.BosunSilenceHiderDiagnostics.createDiagnostics({ maxEntries: 4, getEnabled: () => true });
+  log.restoreLogFromStorage();
+  const syntheticCredentialUrl = ['https:', '', 'localhost', '?token=synthetic-secret'].join('/');
+  log.appendLog('refresh-failed', 'Failure at ' + syntheticCredentialUrl);
+  log.appendLog('refresh-failed', 'token=1234');
+  log.appendLog('new-alerts', 'new=3, total=100');
+  log.saveLogToStorage();
+  assert.deepEqual(stored.at(-1).map(entry => entry.details), ['', '', '', 'new=3, total=100']);
+  context.window.localStorage = oldStorage;
+}
+
+{
+  const { api, events } = createBaselineHarness();
+  const effects = () => events.filter(({ event }) => event === 'chime' || event === 'visible-new-alerts');
+  const initial = { Groups: { NeedAck: [] }, ids: ['existing'] };
+  api.process({ Groups: {} }, { complete: false });
+  api.process(initial, { complete: true });
+  assert.equal(effects().length, 0, 'First verified read must initialize without replaying existing alerts');
+  api.process({ Groups: {} }, { complete: true });
+  api.process({ Groups: { NeedAck: null } }, { complete: false });
+  api.process({ Groups: {} }, { complete: true });
+  api.process(initial, { complete: true });
+  assert.equal(effects().length, 0, 'An intervening partial read must invalidate the empty-snapshot streak');
+  const two = { ...initial, ids: ['existing', 'follower-seen'] };
+  api.process(two, { complete: true, notify: false });
+  api.process(two, { complete: true, notify: true });
+  assert.equal(effects().length, 0, 'Follower must learn the baseline without duplicating effects after takeover');
+  api.process({ Groups: {} }, { complete: true });
+  api.process({ Groups: {} }, { complete: true });
+  api.process(initial, { complete: true });
+  assert.deepEqual(effects().map(({ event }) => event), ['chime', 'visible-new-alerts']);
 }
 
 {

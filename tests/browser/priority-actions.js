@@ -356,8 +356,13 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
       const invalid=JSON.parse(JSON.stringify(payload));change(invalid.Groups.NeedAck[0].Children[0]);
       hooks.applyAlertsPayload(invalid,{source:'follower'});await settle();
       details.keyRejections.push(!button(child)&&!flag(child)&&!flag(groups[0])&&
-        !!child.querySelector('.bosun-has-note-icon')&&flag(groups[1]));
+        !child.querySelector('.bosun-has-note-icon')&&
+        !!child.querySelector('.bosun-old-no-note-icon[data-note-freshness="unverified"]')&&flag(groups[1]));
     }
+    hooks.applyAlertsPayload(payload,{source:'follower'});await settle();
+    details.duplicateAcrossSectionsStillUnknown = !child.querySelector('.bosun-has-note-icon');
+    hooks.applyAlertsPayload({ Groups: { ...payload.Groups, Acknowledged: [] } },{source:'follower'});await settle();
+    details.restoredNoteAfterKeyConflict = !!child.querySelector('.bosun-has-note-icon');
     hooks.applyAlertsPayload(payload,{source:'follower'});await settle();
     const reopenedStore = win.BosunHelperSettings.createSettingsStore({ storage, storageChanges: win.chrome.storage.onChanged });
     await reopenedStore.start(); details.persistedRules = reopenedStore.getSnapshot().priorityRules.exactAlertNames;
@@ -528,7 +533,9 @@ module.exports = async function runPriorityActionScenarios({ client, settingsSou
   assert.strictEqual(priorityRowActions.allInstanceButtons,true,'All three spaced-value instances have a safely resolved child action');
   assert.deepStrictEqual(priorityRowActions.instanceFlags,[true,true,true,false], 'One exact rule covers distinct spaced-value instances without affecting other names');
   assert.strictEqual(priorityRowActions.removedInstanceFlags,true);
-  assert.deepStrictEqual(priorityRowActions.keyRejections,[true,true,true], 'Conflicting/malformed keys suppress marker and action while Note and other instances remain intact');
+  assert.deepStrictEqual(priorityRowActions.keyRejections,[true,true,true], 'Conflicting keys suppress priority and show unknown Note while other instances remain intact');
+  assert.strictEqual(priorityRowActions.duplicateAcrossSectionsStillUnknown,true,'A duplicate ID across sections still cannot prove Note');
+  assert.strictEqual(priorityRowActions.restoredNoteAfterKeyConflict,true,'Exact identity restores the historical Note indication');
   assert.deepStrictEqual(priorityRowActions.persistedRules, priorityRowActions.addRules);
   assert.strictEqual(priorityRowActions.settingsValue, priorityRowActions.addRules.join('\n'));
   assert.deepStrictEqual(priorityRowActions.removeRules, initialRowRules);

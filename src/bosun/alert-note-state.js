@@ -11,7 +11,7 @@
     sameTuple(a.maxAll, b.maxAll) && sameTuple(a.maxActive, b.maxActive)));
 
   function createRestoredView(fields, records, isCurrent) {
-    return Object.freeze({ ...fields, status: 'unverified', complete: false,
+    return Object.freeze({ ...fields, status: 'unverified', freshness: 'restored', complete: false,
       counts: Object.freeze(fields.counts), getById: identity => records.get(identity) || null,
       records: () => records.values(), isCurrent: () => isCurrent(fields.generation) });
   }
@@ -31,6 +31,7 @@
     getIdentity = () => null, readHistory = () => null, isReactionContextReady = () => true }) {
     let generation = 0, revision = 0, latest = null, latestPayload = null, restored = null;
     let continuityView = null;
+    let responseWindow = null;
     let readErrorAt = null;
     const unknown = Object.freeze({ note: 'unknown', hasUserComment: false, reason: 'missing-evidence' });
     const isCurrent = value => value === generation;
@@ -49,24 +50,34 @@
       const errors = {};
       const object = value => value && typeof value === 'object' && !Array.isArray(value);
       const groupsEnvelope = payload?.Groups;
-      // Only a trusted, unfiltered StateGroups response can use Go's omitempty contract.
+      // Контракт omitempty применим к штатному снимку без фильтра.
       const emptyByOmission = metadata.completeResponse === true && object(groupsEnvelope) &&
         (payload.TimeAndDate === null || Array.isArray(payload.TimeAndDate) && payload.TimeAndDate.every(Number.isSafeInteger)) &&
         Number.isSafeInteger(payload.FailingAlerts) && payload.FailingAlerts >= 0 &&
         Number.isSafeInteger(payload.UnclosedErrors) && payload.UnclosedErrors >= 0;
       const sections = ['NeedAck', 'Acknowledged'];
-      let complete = Boolean(object(groupsEnvelope) && sections.every(section => Object.hasOwn(groupsEnvelope, section)
+      const readWindow = Number.isFinite(requestStartedAt) && requestStartedAt >= 0 &&
+        Number.isFinite(observedAt) && requestStartedAt <= observedAt ? { requestStartedAt, observedAt } : null;
+      const stale = Boolean(readWindow && responseWindow &&
+        (readWindow.requestStartedAt < responseWindow.requestStartedAt ||
+          readWindow.requestStartedAt === responseWindow.requestStartedAt && readWindow.observedAt < responseWindow.observedAt));
+      let complete = Boolean(!stale && object(groupsEnvelope) && sections.every(section => Object.hasOwn(groupsEnvelope, section)
         ? Array.isArray(groupsEnvelope[section]) : emptyByOmission));
-      const evidenceContext = Object.freeze({ completeResponse: complete && metadata.completeResponse === true });
+      const evidenceContext = Object.freeze({ completeResponse: complete && metadata.completeResponse === true,
+        nativeSnapshot: emptyByOmission });
       const failed = code => { complete = false; errors[code] = (errors[code] || 0) + 1; };
       if (!Number.isFinite(observedAt)) failed('clock');
       function add(entity, group, section, singleton) {
         if (!object(entity)) { complete = false; return; }
+        const state = entity.State;
+        const keyConflict = typeof entity.AlertKey === 'string' && typeof state?.AlertKey === 'string' &&
+          entity.AlertKey !== state.AlertKey;
+        if (keyConflict) failed('conflicting-key');
         if (emptyByOmission) {
-          // MarshalGroups emits open IncidentState rows and uses Last().Time for each child.
-          const state = entity.State;
+          // MarshalGroups использует Last().Time открытого IncidentState.
           if (!Number.isSafeInteger(state?.Id) || state.Id < 1 || state.Open !== true ||
-            state.NeedAck !== (section === 'NeedAck') || !Array.isArray(state.Events) || !state.Events.length) failed('projected-state');
+            state.NeedAck !== (section === 'NeedAck') || !Array.isArray(state.Events) || !state.Events.length ||
+            Object.hasOwn(state, 'Actions') && !Array.isArray(state.Actions)) failed('projected-state');
         }
         let identity, severity = 'unknown', evidence;
         try { identity = singleton ? getGroupStableKey(entity) : getChildStableKey(entity, group); }
@@ -78,7 +89,7 @@
         try { severity = singleton ? getGroupSeverity(entity) : getSeverity(entity, group); }
         catch (_) { failed('severity'); }
         if (typeof identity !== 'string' || !identity) { complete = false; return; }
-        const item = { entity, section, evidence: evidence || unknown, severity };
+        const item = { entity, section, evidence: evidence || unknown, severity, keyConflict };
         const members = candidates[section].get(identity);
         if (members) members.push(item);
         else candidates[section].set(identity, [item]);
@@ -99,7 +110,14 @@
           else for (const child of children) add(child, group, section, false);
         }
       }
+      for (const [identity, members] of candidates.NeedAck) {
+        if (members.length > 1 || candidates.Acknowledged.has(identity)) failed('ambiguous-identity');
+      }
+      for (const members of candidates.Acknowledged.values()) {
+        if (members.length > 1) failed('ambiguous-identity');
+      }
       const responseComplete = complete;
+      if (readWindow && !stale && metadata.completeResponse === true) responseWindow = readWindow;
       let contextReady = true;
       if (candidates.NeedAck.size) {
         try { contextReady = isReactionContextReady() === true; }
@@ -108,11 +126,13 @@
       const records = { __proto__: null, NeedAck: new Map(), Acknowledged: new Map() };
       const byEntity = { __proto__: null, NeedAck: new WeakMap(), Acknowledged: new WeakMap() }, ids = new Set();
       const counts = { warning: 0, critical: 0, unknown: 0 };
-      let unknownCount = 0, total = 0;
+      let unknownCount = 0, total = 0, hasDisplayNote = false;
       for (const section of ['NeedAck', 'Acknowledged']) for (const [identity, members] of candidates[section]) {
-        const first = members[0], ambiguous = members.length !== 1;
+        const first = members[0], ambiguous = first.keyConflict || members.length !== 1 ||
+          candidates[section === 'NeedAck' ? 'Acknowledged' : 'NeedAck'].has(identity);
         const evidence = ambiguous ? { ...unknown, reason: 'ambiguous-identity' }
-          : first.evidence.note === 'absent' && !responseComplete ? { ...unknown, reason: 'partial-response' } : first.evidence;
+          : stale ? { ...unknown, reason: 'stale-response' }
+            : first.evidence.note === 'absent' && !responseComplete ? { ...unknown, reason: 'partial-response' } : first.evidence;
         const historicalNote = ['present', 'absent'].includes(evidence.note) ? evidence.note : 'unknown';
         let reaction = null;
         if (!ambiguous && actionState) {
@@ -122,7 +142,7 @@
             requestStartedAt, observedAt, sourceVersion: metadata.sourceVersion
           }); } catch (_) { failed('action'); reaction = { type: 'note', status: 'pending', note: 'unknown' }; }
         }
-        let note = reaction?.type === 'note' ? reaction.note : historicalNote;
+        let note = reaction?.type === 'note' && (!stale || reaction.status === 'confirmed') ? reaction.note : historicalNote;
         const prior = previous?.getById(identity, section);
         let exactIdentity = null;
         try { exactIdentity = !ambiguous && !candidates[section === 'NeedAck' ? 'Acknowledged' : 'NeedAck'].has(identity) && getIdentity(first.entity); }
@@ -140,7 +160,7 @@
         let requiresReaction = epochPrior?.requiresReaction === true || Boolean(alertKey && acknowledged?.alertKey === alertKey);
         let epochHistory = requiresReaction ? epochPrior ? epochPrior.epochHistory : acknowledged?.actionHistory : null;
         let epochUncertain = requiresReaction && epochPrior?.epochUncertain === true;
-        if (contextReady && section === 'NeedAck' && exactIdentity && !requiresReaction &&
+        if (!stale && contextReady && section === 'NeedAck' && exactIdentity && !requiresReaction &&
           (!epochPrior || epochPrior.note === 'unknown' && epochPrior.displayNote !== 'present')) {
           try {
             const shared = actionState?.getReactionContext?.(exactIdentity);
@@ -154,11 +174,11 @@
           } catch (_) { failed('reaction-context'); note = 'unknown'; }
         }
         let actionHistory = null;
-        if (alertKey && (section === 'Acknowledged' || requiresReaction)) {
+        if (!stale && alertKey && (section === 'Acknowledged' || requiresReaction)) {
           try { actionHistory = readHistory(first.entity, { completeResponse: responseComplete && metadata.completeResponse === true }); }
           catch (_) { failed('history'); }
         }
-        if (requiresReaction && contextReady) {
+        if (!stale && requiresReaction && contextReady) {
           // Старый Note не закрывает новый эпизод NeedAck; требуется доказуемо более новый активный Note.
           const before = epochHistory, after = actionHistory;
           const a = after?.maxActive, b = before?.maxAll;
@@ -201,6 +221,7 @@
         for (const member of members) byEntity[section].set(member.entity, record);
         if (section === 'NeedAck') {
           ids.add(identity);
+          if (displayNote === 'present') hasDisplayNote = true;
           if (note === 'unknown') { complete = false; unknownCount++; }
           if (note === 'absent') { total++; counts[severity] = (counts[severity] || 0) + 1; }
         }
@@ -209,14 +230,15 @@
       if (Object.keys(errors).length) reportDiagnostics('note-state-read-failed',
         Object.entries(errors).map(([code, count]) => `${code}:${count}`).join(','));
       const fields = { generation: currentGeneration, sourceVersion: metadata.sourceVersion,
-        markerGeneration: metadata.markerGeneration, observedAt, complete, unknownCount, total,
-        errors: Object.freeze(errors), counts: frozenCounts };
+        markerGeneration: metadata.markerGeneration, observedAt, complete, unknownCount, total, hasDisplayNote,
+        freshness: stale ? 'stale' : metadata.completeResponse !== true ? 'unverified' : responseComplete ? 'observed' : 'partial',
+        structuralComplete: responseComplete, errors: Object.freeze(errors), counts: frozenCounts };
       if (actionState) fields.sourceComplete = responseComplete && metadata.completeResponse === true;
       if (typeof requestStartedAt === 'number' && Number.isFinite(requestStartedAt) && requestStartedAt >= 0 && requestStartedAt <= observedAt) {
         fields.requestStartedAt = requestStartedAt;
       }
       const view = createView(fields, records, byEntity, ids, unknown, isCurrent);
-      if (readErrorAt !== null && Number.isFinite(metadata.observedAt) && observedAt > readErrorAt) readErrorAt = null;
+      if (!stale && readErrorAt !== null && Number.isFinite(metadata.observedAt) && observedAt > readErrorAt) readErrorAt = null;
       latest = view; latestPayload = payload;
       // Один scalar view сохраняет непрерывность через route cleanup, не удерживая API payload.
       if (responseComplete && metadata.completeResponse === true && view.complete) continuityView = view;
@@ -286,7 +308,7 @@
     function clear(options) {
       generation++; latest = null; latestPayload = null; restored = null;
       if (options?.preserveReadError !== true) readErrorAt = null;
-      if (options?.preserveActionContext !== true) { continuityView = null; actionState?.clear(); }
+      if (options?.preserveActionContext !== true) { continuityView = null; responseWindow = null; actionState?.clear(); }
     }
     return Object.freeze({ update, getSnapshot, clear, exportCache, restoreCache, getRestoredSnapshot, markReadError, getReadStatus, captureActionContext });
   }

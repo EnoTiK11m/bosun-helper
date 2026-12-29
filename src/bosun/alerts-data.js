@@ -155,7 +155,9 @@
         present = true;
         userComment ||= Boolean(normalized.message && normalized.user && !isServiceUser(normalized.user));
       }
-      for (const source of [state, entity]) for (const key of ['Actions', 'actions']) {
+      // В штатном StateGroup история принадлежит State, а Actions использует имя Go-поля.
+      const upstream = options.nativeSnapshot === true;
+      for (const source of upstream ? [state] : [state, entity]) for (const key of upstream ? ['Actions'] : ['Actions', 'actions']) {
         if (!own(source, key)) continue;
         const value = source[key];
         if (value === null) { history = true; continue; }
@@ -164,7 +166,7 @@
         for (const action of value) inspect(action);
       }
       const lastAction = state.LastAction ?? state.lastAction ?? entity?.LastAction ?? entity?.lastAction;
-      if (lastAction != null) inspect(lastAction, true);
+      if (!upstream && lastAction != null) inspect(lastAction, true);
 
       // Пропущенные Actions означают отсутствие Note только в полном серверном ответе.
       // Поля самого алерта не подтверждают происхождение или полноту ответа.
