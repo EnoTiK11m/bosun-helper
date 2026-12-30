@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { evaluate } = require('./harness/cdp-client');
 
-module.exports = async function runMarkerLifecycleScenarios({ client, settingsSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource, priorityRowActions }) {
+module.exports = async function runMarkerLifecycleScenarios({ client, settingsSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource, priorityRowActions, groupIdentitySource }) {
   const markerRepaintLifecycle = await evaluate(client, `(async () => {
     const frame = document.createElement('iframe'); frame.src = '/';
     await new Promise((resolve) => { frame.onload = resolve; document.body.appendChild(frame); });
@@ -19,6 +19,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     win.eval(${JSON.stringify(prioritySource)});
     win.eval(${JSON.stringify(singleAlertAgeSource)});
     win.eval(${JSON.stringify(stylesSource)});
+    win.eval(${JSON.stringify(groupIdentitySource)});
     win.eval(${JSON.stringify(contentSource)});
     const hooks = win.__BosunHelperBrowserTest;
     const settings = JSON.parse(JSON.stringify(win.BosunHelperSettings.DEFAULTS));
@@ -41,7 +42,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     const pristineGroup = group.querySelector(':scope > .panel-heading').cloneNode(true);
     const pristineChild = child.querySelector(':scope > .panel-heading').cloneNode(true);
     const payload = { Groups: { NeedAck: [{ Subject: 'synthetic repaint group', Children: [row] }] } };
-    hooks.applyAlertsPayload(payload, { source: 'follower' });
+    hooks.applyAlertsPayload(payload, { source: 'follower', fetchedAt: win.Date.now() });
     hooks.startObserver();
     const settle = () => new Promise((resolve) => win.setTimeout(resolve, 350));
     function state(panel) {
@@ -117,14 +118,14 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     await settle(); const ageCleanup = restoredCountState();
     settings.features.singleAlertAge = true;
     hooks.applySettingsSnapshot(settings, { changedPaths: ['features.singleAlertAge'] });
-    hooks.applyAlertsPayload(payload, { source: 'follower' });
+    hooks.applyAlertsPayload(payload, { source: 'follower', fetchedAt: win.Date.now() });
     await settle(); states.afterCleanup = [state(group), state(child)];
     // A new snapshot can retain child identity while invalidating the composite group key.
     hooks.applyAlertsPayload({ Groups: { NeedAck: [{
       Subject: 'synthetic different group', Children: [row]
-    }] } }, { source: 'follower' });
+    }] } }, { source: 'follower', fetchedAt: win.Date.now() });
     await settle(); const groupMismatch = restoredCountState();
-    hooks.applyAlertsPayload(payload, { source: 'follower' });
+    hooks.applyAlertsPayload(payload, { source: 'follower', fetchedAt: win.Date.now() });
     await settle(); states.afterMismatch = [state(group), state(child)];
     settings.priorityRules.exactAlertNames = ['synthetic.repaint'];
     hooks.applySettingsSnapshot(settings, { changedPaths: ['priorityRules.exactAlertNames'] });
@@ -139,7 +140,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     groupHeading.setAttribute('ng-click', 'collapse(idx)');
     for (let pass = 0; pass < 3; pass += 1) {
       groupHeading.className = 'panel-heading panel-warning-box';
-      hooks.applyAlertsPayload(JSON.parse(JSON.stringify(warningPayload)), { source: 'follower' });
+      hooks.applyAlertsPayload(JSON.parse(JSON.stringify(warningPayload)), { source: 'follower', fetchedAt: win.Date.now() });
       await settle(); states['warningSnapshot' + pass] = [state(group), state(child)];
     }
     const snapshotFieldChanges = [];
@@ -152,7 +153,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
       const nextGroup = next.Groups.NeedAck[0];
       if (change.child) Object.assign(nextGroup.Children[0], change.child);
       else Object.assign(nextGroup, change);
-      hooks.applyAlertsPayload(next, { source: 'follower' });
+      hooks.applyAlertsPayload(next, { source: 'follower', fetchedAt: win.Date.now() });
       await settle(); snapshotFieldChanges.push([state(group), state(child)]);
     }
     const childBody = group.querySelector(':scope > .panel-body');
@@ -175,7 +176,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
   const decoratedRepaintRow = { note: 1, priority: 1, accent: true };
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.groupKeyMatches, false);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.childResolvedPriority, true);
-  assert.strictEqual(markerRepaintLifecycle.liveMismatch.groupNoteState, 'warning');
+  assert.strictEqual(markerRepaintLifecycle.liveMismatch.groupNoteState, 'unknown');
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.headingSame, true);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.headingConnected, true);
   assert.strictEqual(markerRepaintLifecycle.liveMismatch.repeatCount, 1);
@@ -233,6 +234,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     win.BosunHelperLocalConfig = { bosunHosts: ['not-current.invalid'] };
     win.eval(${JSON.stringify(settingsSource)}); win.eval(${JSON.stringify(alertsDataSource)});
     win.eval(${JSON.stringify(needAckSeveritySource)}); win.eval(${JSON.stringify(prioritySource)});
+    win.eval(${JSON.stringify(groupIdentitySource)});
     win.eval(${JSON.stringify(contentSource)});
     const hooks = win.__BosunHelperBrowserTest;
     const settings = JSON.parse(JSON.stringify(win.BosunHelperSettings.DEFAULTS));
@@ -258,7 +260,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
         const rows = [];
         for (let child = 0; child < size; child += 1) {
           const id = 8500 + groups.length * 10 + child;
-          rows.push({ Alert: 'synthetic.collapse', Subject: 'synthetic child ' + id, Ago: '1m',
+          rows.push({ Alert: 'synthetic.collapse', AlertKey: 'synthetic.collapse{id=' + id + '}', Subject: 'synthetic child ' + id, Ago: '1m',
             State: { Id: id, CurrentStatus: 'warning', Actions: [{ Type: 'Note' }] } });
           const childPanel = doc.createElement('div'); childPanel.className = 'panel';
           childPanel.setAttribute('ng-repeat', 'child in group.Children');
@@ -272,7 +274,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
         groups.push({ section, size, skew, duplicateSubject, panel, body, snapshotGroup });
       }
     }
-    hooks.applyAlertsPayload(payload, { source: 'follower' });
+    hooks.applyAlertsPayload(payload, { source: 'follower', fetchedAt: win.Date.now() });
     const state = panel => {
       const heading = panel.querySelector(':scope > .panel-heading');
       return !!heading.querySelector('.bosun-priority-marker') && heading.classList.contains('bosun-priority-row');
@@ -286,7 +288,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
         cases[i]['expanded' + pass] = [state(group.panel), ...Array.from(group.body.children).map(state)];
         cases[i].expandedKeyMatches = hooks.buildGroupMarkerKeyFromDom(group.panel) === hooks.buildGroupMarkerKeyFromData(group.snapshotGroup);
         cases[i].expandedNote = !!group.panel.querySelector(':scope > .panel-heading .bosun-has-note-icon');
-        cases[i].expandedWarning = !!group.panel.querySelector(':scope > .panel-heading .bosun-old-no-note-icon');
+        cases[i].expandedUncertain = !!group.panel.querySelector(':scope > .panel-heading .bosun-parent-marker.fa-question');
       });
       groups.forEach(group => { group.body.hidden = true; });
       hooks.runDomRefreshPass({ preserveExistingOnNone: true });
@@ -299,7 +301,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
         cases[i].collapsedKeyMatches = hooks.buildGroupMarkerKeyFromDom(group.panel) === hooks.buildGroupMarkerKeyFromData(group.snapshotGroup);
         cases[i].parentAction = !!group.panel.querySelector('.bosun-priority-action');
       });
-      hooks.applyAlertsPayload(JSON.parse(JSON.stringify(payload)), { source: 'follower' });
+      hooks.applyAlertsPayload(JSON.parse(JSON.stringify(payload)), { source: 'follower', fetchedAt: win.Date.now() });
       groups.forEach((group, i) => { cases[i]['repeatedSnapshot' + pass] = state(group.panel); });
     }
     settings.priorityRules.exactAlertNames = [];
@@ -308,14 +310,14 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     settings.preferences.priorityCritical = true;
     hooks.applySettingsSnapshot(settings, { changedPaths: ['preferences.priorityCritical'] });
     groups.forEach(group => group.snapshotGroup.Children.forEach(child => { child.State.CurrentStatus = 'critical'; }));
-    hooks.applyAlertsPayload(payload, { source: 'follower' });
+    hooks.applyAlertsPayload(payload, { source: 'follower', fetchedAt: win.Date.now() });
     const critical = groups.map(group => state(group.panel));
     hooks.setPreference('priorityShowAcknowledged', false);
     const ackOff = groups.map(group => state(group.panel));
     hooks.setPreference('priorityShowAcknowledged', true);
     const ackOn = groups.map(group => state(group.panel));
     groups.forEach(group => group.snapshotGroup.Children.forEach(child => { child.State.CurrentStatus = 'warning'; }));
-    hooks.applyAlertsPayload(payload, { source: 'follower' });
+    hooks.applyAlertsPayload(payload, { source: 'follower', fetchedAt: win.Date.now() });
     const snapshotRemoved = groups.map(group => state(group.panel));
     frame.remove(); return { cases, exactRemoved, critical, ackOff, ackOn, snapshotRemoved };
   })()`);
@@ -331,7 +333,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
     assert.strictEqual(testCase.hiddenChildDom, true, 'Hiding children without deleting their identity must retain Priority');
     assert.strictEqual(testCase.parentAction, false);
     assert.strictEqual(testCase.expandedNote, testCase.section === 'NeedAck' && !testCase.skew);
-    assert.strictEqual(testCase.expandedWarning, testCase.section === 'NeedAck' && testCase.skew);
+    assert.strictEqual(testCase.expandedUncertain, testCase.section === 'NeedAck' && testCase.skew);
     for (let pass = 0; pass < 2; pass += 1) {
       assert.deepStrictEqual(testCase['expanded' + pass], Array(testCase.size + 1).fill(true));
       assert.strictEqual(testCase['collapsed' + pass], provableWhenCollapsed);
@@ -513,7 +515,7 @@ module.exports = async function runMarkerLifecycleScenarios({ client, settingsSo
       [[false, false, false], [false, false, false]]
     ], 'Conflicting identity keys suppress Note and independent name conflicts suppress priority only');
     assert.deepStrictEqual(result.duplicateSnapshot, [[false, false, false], [false, false, false]]);
-    assert.strictEqual(result.duplicateDomNote, 'warning');
+    assert.strictEqual(result.duplicateDomNote, 'unknown');
     assert.deepStrictEqual(result.mixedUnknown, [false, false, false]);
     assert.deepStrictEqual(result.unmatchedSnapshot, [[false, false, false], [false, false, false]]);
     assert.deepStrictEqual(result.duplicateKeys, [false, false, false]);

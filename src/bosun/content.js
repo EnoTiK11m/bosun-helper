@@ -2387,19 +2387,27 @@
     const warnIcon = title.querySelector(warnSelector);
     const noteIcon = title.querySelector(noteSelector);
 
-    if (state === 'warning') {
+    if (state === 'warning' || state === 'unknown') {
       if (noteIcon) noteIcon.remove();
+      const icon = warnIcon || document.createElement('span');
+      const unknown = state === 'unknown';
+      const classes = `fa ${unknown ? 'fa-question' : 'fa-exclamation-triangle'} ${OLD_NO_NOTE_ICON_CLASS} bosun-parent-marker ${NO_SELECT_CLASS}`;
+      if (icon.className !== classes) icon.className = classes;
       if (!warnIcon) {
-        const icon = document.createElement('span');
-        icon.className = `fa fa-exclamation-triangle ${OLD_NO_NOTE_ICON_CLASS} bosun-parent-marker ${NO_SELECT_CLASS}`;
-        icon.title = OLD_NO_NOTE_MINUTES > 0
-          ? `Есть алерты старше ${OLD_NO_NOTE_MINUTES} мин. без Note`
-          : 'Есть алерты без активного Note';
         icon.setAttribute('role', 'img');
-        icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
-      updateNoteMarkerFreshness(title.querySelector(warnSelector), 'Есть алерты, требующие реакции или её подтверждения');
+      if (unknown) {
+        const label = 'Наличие активного Note в группе не проверено';
+        if (icon.title !== label) icon.title = label;
+        if (icon.getAttribute('aria-label') !== label) icon.setAttribute('aria-label', label);
+        if (icon.dataset.noteFreshness !== 'unverified') icon.dataset.noteFreshness = 'unverified';
+      } else {
+        const label = 'Есть алерты без активного Note';
+        if (icon.title !== label) icon.title = label;
+        if (icon.getAttribute('aria-label') !== label) icon.setAttribute('aria-label', label);
+        if (icon.hasAttribute('data-note-freshness')) icon.removeAttribute('data-note-freshness');
+      }
       return;
     }
 
@@ -2413,7 +2421,8 @@
         icon.setAttribute('aria-label', icon.title);
         title.insertBefore(icon, title.firstChild);
       }
-      updateNoteMarkerFreshness(title.querySelector(noteSelector), 'Есть алерты с активным Note');
+      const confirmed = title.querySelector(noteSelector);
+      if (confirmed.hasAttribute('data-note-freshness')) confirmed.removeAttribute('data-note-freshness');
       return;
     }
 
@@ -2435,42 +2444,37 @@
     }
     return state?.hasNote === true ? 'note' : 'warning';
   }
-  function resolveGroupStateFromDom(groupPanel) {
-    const children = getGroupChildPanels(groupPanel);
-    return children.length && children.every(child => resolveChildState(child, groupPanel) === 'note') ? 'note' : 'warning';
-  }
   function resolveGroupState(groupPanel, domIdCounts = null) {
     if (!getNeedsAckRoot()?.contains(groupPanel)) return 'none';
     const snapshot = getAlertNoteSnapshot();
-    // Если в разделе нет ни одного отображаемого Note, сверка AngularJS не изменит цвет группы.
-    if (snapshot?.hasDisplayNote === false) return 'warning';
+    if (!snapshot || snapshot.freshness === 'stale' || snapshot.freshness === 'restored' ||
+      snapshot.freshness === 'unverified' || alertMarkersFromCache || alertNoteStateApi?.getReadStatus() === 'error') return 'unknown';
     let record;
     try { record = resolveModelGroupRecord(groupPanel, null, true); }
-    catch (_) { reportDiagnostics('note-group-identity-failed', 'reader-error'); return 'warning'; }
-    if (record === false) return 'warning';
-    if (record) {
-      if (!snapshot) return 'warning';
-      const visible = getGroupChildPanels(groupPanel);
-      if (visible.some(panel => {
-        const id = getPanelIdFromHeading(getChildHeading(panel));
-        return !record.children.some(row => row.id === id) || (domIdCounts && domIdCounts.get(id) !== 1);
-      })) return 'warning';
-      return record.children.every(row => {
-        const child = snapshot.getById('id:' + row.id);
-        return child?.note === 'present' || child?.displayNote === 'present';
-      }) ? 'note' : 'warning';
+    catch (_) { reportDiagnostics('note-group-identity-failed', 'reader-error'); return 'unknown'; }
+    if (record === false) return 'unknown';
+
+    const panels = getGroupChildPanels(groupPanel);
+    const visibleIds = panels.map(panel => getPanelIdFromHeading(getChildHeading(panel)));
+    const ids = new Set(visibleIds);
+    if (ids.size !== visibleIds.length || visibleIds.some(id => !id || (domIdCounts && domIdCounts.get(id) !== 1))) return 'unknown';
+    if (!record && ids.size) {
+      // Без Angular-модели требуется полный состав и совпадение стабильных ключей видимых строк.
+      record = snapshotState.modelGroupSnapshotIndexes?.NeedAck?.get(visibleIds.slice().sort().join(','));
+      if (!record || record.key !== buildGroupMarkerKeyFromDom(groupPanel) ||
+        panels.some(panel => !resolveChildIndexedState(panel, groupPanel))) return 'unknown';
     }
-    // Без model reader серый разрешён только при полном совпадении дочернего DOM с API-ключом группы.
-    const key = buildGroupMarkerKeyFromDom(groupPanel);
-    const modelIndex = snapshotState.modelGroupSnapshotIndexes?.NeedAck;
-    if (modelIndex) {
-      let matched = false;
-      for (const candidate of modelIndex.values()) if (candidate.key === key) { matched = true; break; }
-      if (!matched) return 'warning';
+    if (!record || visibleIds.some(id => !record.children.some(row => row.id === id))) return 'unknown';
+
+    let absent = false;
+    for (const row of record.children) {
+      const child = snapshot.getById('id:' + row.id);
+      if (!child || child.alertKey !== row.key || child.note === 'unknown' || noteActionState?.hasPending(row.id)) return 'unknown';
+      absent ||= child.note === 'absent';
     }
-    return key && groupHasAnyNoteByKey.has(key) && getGroupChildPanels(groupPanel).length
-      ? resolveGroupStateFromDom(groupPanel) : 'warning';
+    return absent ? 'warning' : 'note';
   }
+
   function ensurePriorityMarker(title, isGroup, priority) {
     return priorityUiApi.ensurePriorityMarker(title, isGroup, priority);
   }

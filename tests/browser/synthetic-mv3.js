@@ -234,8 +234,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     const slowOptions = { delayMs: 4050, payload: slowPayload };
     const slow = await createPage(`https://${CONFIG.bosunHosts[0]}/?slow-prime=1`, true, slowOptions);
     await isolated(slow, slowId);
-    await waitFor(async () => slow.alertsReceivedAt !== null && await value(slow.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker:not([data-note-freshness])"))'),
-      'fresh slow prime marker before foreign lease expires');
+    await waitFor(async () => slow.alertsReceivedAt !== null && await value(slow.client, 'Boolean(document.querySelector(".bosun-parent-marker.fa-question[data-note-freshness=unverified]"))'),
+      'uncertain group marker before foreign lease expires');
     assert.equal(slow.alertsRequests, 1, 'Native MV3 slow prime must not trigger duplicate fetch');
     assert.equal(await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent'), 'Новые алерты: Warn: 1',
       'Native MV3 banner must use the same fresh prime as the group marker');
@@ -265,8 +265,8 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     assert.ok((await value(slow.client, 'document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent')).includes('состояние не проверено'));
     assert.equal(await value(slow.client, 'document.querySelectorAll(".bosun-has-note-icon").length'), 0);
     slowOptions.holdFirstAlert = false;
-    await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true && !document.querySelector("[data-note-freshness=unverified]")'),
-      'native F5 fresh prime must replace the provisional cache');
+    await waitFor(() => value(slow.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true && !document.querySelector(".bosun-parent-marker.fa-exclamation-triangle")'),
+      'native F5 replaces the provisional banner without inventing a confirmed group match');
     assert.equal(slow.alertsRequests, 1, 'F5 cache restoration must not add polling');
     assert.deepEqual(slow.errors, []); await closePage(slow);
     const timing = await createPage(`https://${CONFIG.bosunHosts[0]}/action?type=note`, true, { payload: slowPayload, delayMs: 50 });
@@ -293,7 +293,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     await waitFor(() => value(actionless.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: OK: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'),
       'A complete native API response without Actions must keep a recovered alert awaiting reaction');
     assert.ok(actionless.alertsReceivedAt !== null);
-    assert.equal(await value(actionless.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon:not([data-note-freshness])"))'), true);
+    assert.equal(await value(actionless.client, 'Boolean(document.querySelector(".bosun-parent-marker.fa-exclamation-triangle"))'), false);
     assert.equal(actionless.alertsRequests, 1, 'Missing Actions must not add requests');
     assert.deepEqual(actionless.errors, []); await closePage(actionless);
     const unknownPayload = JSON.parse(JSON.stringify(slowPayload)); unknownPayload.Groups.NeedAck[0].Children[0].State.Actions = {};
@@ -403,7 +403,7 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     }
     assert.ok(Math.max(ledgerReader.alertsReceivedAt || 0, ledgerPeer.alertsReceivedAt || 0) >= recoveryStarted,
       'Recovery must follow an actual successful HTTP response after the failure');
-    assert.equal(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon[data-note-freshness=unverified]"))'), false);
+    assert.equal(await value(ledgerReader.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon:not(.bosun-parent-marker)[data-note-freshness=unverified]"))'), false);
     await ledgerPeer.client.send('Page.bringToFront');
     await waitFor(() => value(ledgerPeer.client, 'document.querySelector("#bosun-new-alerts-notice")?.textContent === "Новые алерты: Warn: 1" && document.querySelector("#bosun-new-alerts-notice-data-status")?.hidden === true'), 'peer recovery when visible');
     assert.deepEqual(ledgerPeer.errors, []); await closePage(ledgerPeer);
@@ -422,12 +422,12 @@ module.exports = async function runSyntheticMv3({ browserVersion, root }) {
     markerRows[47].State.Actions = [{ Type: 'Note' }];
     await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker"))'), '48-child native all-Note group', 20000);
     delete markerRows[47].State.Actions;
-    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("данные неполные")'), '48-child native retained Note with unknown freshness', 20000);
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-parent-marker.fa-question[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("данные неполные")'), '48-child native partial history must be uncertain', 20000);
     markerRows[47].State.Actions = [{ Type: 'Note' }];
     await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker:not([data-note-freshness])"))'), '48-child recovered Note before failed read', 20000);
     markers.failAlerts = true;
-    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-has-note-icon.bosun-parent-marker[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("ошибка обновления")'), 'native failed read must retain confirmed Note', 20000);
-    assert.equal(await value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker"))'), false);
+    await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-parent-marker.fa-question[data-note-freshness=unverified]")) && document.querySelector("#bosun-new-alerts-notice-data-status")?.textContent.includes("ошибка обновления")'), 'native failed read must mark the group uncertain', 20000);
+    assert.equal(await value(markers.client, 'Boolean(document.querySelector(".bosun-parent-marker.fa-exclamation-triangle"))'), false);
     markerRows[47].State.Actions = []; markers.failAlerts = false;
     await waitFor(() => value(markers.client, 'Boolean(document.querySelector(".bosun-old-no-note-icon.bosun-parent-marker:not([data-note-freshness])"))'), '48-child successful negative response must restore warning', 20000);
     assert.equal(await value(markers.client, 'document.querySelectorAll(".bosun-unknown-note-icon").length'), 0);

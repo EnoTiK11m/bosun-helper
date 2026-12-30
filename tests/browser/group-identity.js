@@ -1050,7 +1050,7 @@ async function runAngularGroupIdentityAssertions(client, subjectRegressionOnly =
     const siblingApiGroups = await mutateMain('JSON.parse(JSON.stringify(fixtureGroups.NeedAck))');
     await run(`globalThis.siblingPayload=JSON.parse(JSON.stringify(fixturePayload));
       siblingPayload.Groups.NeedAck=${JSON.stringify(siblingApiGroups)};
-      __BosunHelperBrowserTest.applyAlertsPayload(siblingPayload,{source:'follower'});`);
+      __BosunHelperBrowserTest.applyAlertsPayload(siblingPayload,{source:'follower',fetchedAt:Date.now()});`);
     const assertSiblings = async label => {
       const state = await run('fixtureState()');
       assert.deepStrictEqual(state.slice(0,4).map(row=>row.priority),[true,true,true,false],label);

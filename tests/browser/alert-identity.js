@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { evaluate } = require('./harness/cdp-client');
 
-module.exports = async function runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, promqlSource, contentSource }) {
+module.exports = async function runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, promqlSource, contentSource, groupIdentitySource }) {
   const ambiguousGrafanaIdentityResult = await evaluate(client, `(() => {
     history.replaceState({}, '', '/');
     document.body.innerHTML = '';
@@ -218,6 +218,7 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
       grafanaPanelUrl: 'https://grafana.example.test/d/test?editPanel=1'
     };
     ${alertsDataSource}
+    ${groupIdentitySource}
     ${contentSource}
     const hooks = globalThis.__BosunHelperBrowserTest;
 
@@ -268,7 +269,7 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
       const root = document.createElement('section'); root.setAttribute('ts-ack-group', 'schedule.Groups.NeedAck');
       const list = document.createElement('div'); list.className = 'panel-group'; root.appendChild(list); list.appendChild(panel);
       document.body.replaceChildren(root);
-      hooks.rebuildAlertDataIndex({ Groups: { NeedAck: groups } });
+      hooks.applyAlertsPayload({ Groups: { NeedAck: groups } }, {source:"follower", fetchedAt:Date.now()});
       return hooks.resolveGroupState(panel);
     }
 
@@ -305,7 +306,7 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
 
     const exactStrongIdentity = resolve([{
       Subject: 'Exact Subject',
-      Children: [{ Subject: 'exact child', Ago: '1m', State: { Id: 501, Actions: [note] } }]
+      Children: [{ Subject: 'exact child', AlertKey: 'synthetic.exact{}', Ago: '1m', State: { Id: 501, Actions: [note] } }]
     }], groupPanel('Exact Subject', [childPanel('501', 'exact child', '1m')]));
 
     const staleIconPanel = groupPanel('Stale Icon Subject', [
@@ -340,13 +341,13 @@ module.exports = async function runAlertIdentityScenarios({ client, singleAlertA
     };
   })()`);
   assert.deepStrictEqual(strongIdentityMismatchResult, {
-    idMismatch: 'warning',
-    keyMismatch: 'warning',
-    collapsedKnownGroup: 'warning',
-    subjectOnlyFallback: 'warning',
-    ambiguousSubject: 'warning',
+    idMismatch: 'unknown',
+    keyMismatch: 'unknown',
+    collapsedKnownGroup: 'unknown',
+    subjectOnlyFallback: 'unknown',
+    ambiguousSubject: 'unknown',
     exactStrongIdentity: 'note',
-    staleIconStrongMismatch: 'warning',
-    duplicateDerivedKey: 'warning'
+    staleIconStrongMismatch: 'unknown',
+    duplicateDerivedKey: 'unknown'
   }, 'Group marker resolution fell back to Subject after a strong identity mismatch');
 };

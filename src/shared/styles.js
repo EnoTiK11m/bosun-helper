@@ -281,7 +281,7 @@
         > .panel-title > label.pull-right.select input[type="checkbox"]:checked,
         > .panel-title > input[type="checkbox"]:checked
       ) {
-        outline: 2px solid rgba(0, 0, 0, .10);
+        outline: 2px solid var(--bht-row-selection, rgba(0, 0, 0, .10));
         outline-offset: -2px;
       }
       :is(
@@ -384,7 +384,8 @@
         pointer-events: none;
       }
       .${oldNoNoteIconClass} { color: var(--bht-warning-fg, #ff9800) !important; }
-      .${hasNoteIconClass} { color: var(--bht-normal-fg, #9ea19d) !important; }
+      .${hasNoteIconClass} { color: var(--bht-note-present, #9ea19d) !important; }
+      .${oldNoNoteIconClass}.fa-question { color: var(--bht-note-uncertain, #536879) !important; }
 
       .panel-heading.bosun-priority-row {
         --bosun-priority-accent: 49, 93, 156;

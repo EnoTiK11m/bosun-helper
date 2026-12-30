@@ -10,15 +10,15 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
     await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); });
     const win = frame.contentWindow, doc = frame.contentDocument;
     try {
-      let requests = 0, next = 0, rejected = false, throwing = false, unavailable = false, model;
+      let requests = 0, next = 0, rejected = false, throwing = false, unavailable = false, model; const groupModels = new WeakMap();
       win.fetch = () => { requests++; throw Error('Unexpected request'); };
       win.setTimeout = () => ++next; win.clearTimeout = () => {};
       for (const source of sources) win.eval(source);
-      win.BosunHelperGroupIdentity.read = () => {
+      win.BosunHelperGroupIdentity.read = panel => {
         if (throwing) throw Error('synthetic');
         if (unavailable) return null;
         return rejected ? { rejected: true } : { section: 'NeedAck',
-          children: model.Children.map(row => ({ id: String(row.State.Id), key: row.AlertKey })) };
+          children: (groupModels.get(panel) || model).Children.map(row => ({ id: String(row.State.Id), key: row.AlertKey })) };
       };
       win.BosunHelperLocalConfig = { bosunHosts: ['not-current.invalid'] };
       doc.body.innerHTML = '<section ts-ack-group="schedule.Groups.NeedAck"><div class="panel-group">' +
@@ -32,7 +32,8 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
         AlertKey: 'synthetic.markers{node=n' + i + '}', State: { Id: i + 1, CurrentStatus: 'warning', Actions: [{ Type: 'Note' }] } }));
       model = { Subject: 'synthetic markers', Children: rows };
       const data = { Groups: { NeedAck: [model], Acknowledged: [] } };
-      const paint = () => { hooks.applyAlertsPayload(data, { source: 'follower' }); return hooks.resolveGroupState(panel); };
+      let receipt = win.Date.now() - 10000;
+      const paint = () => { hooks.applyAlertsPayload(data, { source: 'follower', fetchedAt: ++receipt, requestStartedAt: receipt - 1 }); return hooks.resolveGroupState(panel); };
       delete rows[47].State.Actions;
       const unknownCollapsed = paint();
       const body = doc.createElement('div'); body.className = 'panel-body';
@@ -110,30 +111,76 @@ module.exports = async function runNoteMarkers({ client, readTestScript, content
       const escalation = hooks.resolveChildState(child, panel);
       model.Children.push({ AlertKey: 'synthetic.new{}', State: { Id: 703, AlertKey: 'synthetic.new{}', CurrentStatus: 'warning' } });
       applyEpoch(110); const mixedNew = hooks.resolveGroupState(panel);
+      const twinPanel = panel.cloneNode(true);
+      twinPanel.querySelector('.panel-body')?.remove();
+      panel.querySelector('.panel-body')?.remove();
+      panel.parentElement.appendChild(twinPanel);
+      const member = (id, status, Actions) => ({
+        AlertKey: 'synthetic.twins{node=n' + id + '}', Subject: 'same child label',
+        State: { Id: id, CurrentStatus: status, ...(Actions ? { Actions } : {}) }
+      });
+      const named = Children => ({ Subject: 'synthetic markers', Children });
+      const active = named([member(810, 'critical', [{Type:'Note'}]), member(811, 'critical', [{Type:'Note'}])]);
+      const recoveredTwin = named([member(812, 'normal', [{Type:'Note'}])]);
+      groupModels.set(panel, active); groupModels.set(twinPanel, recoveredTwin);
+      const twins = { Groups: { NeedAck: [recoveredTwin, active], Acknowledged: [] } };
+      const inspect = row => ({
+        state: hooks.resolveGroupState(row),
+        warning: Boolean(row.querySelector('.bosun-parent-marker.fa-exclamation-triangle')),
+        uncertain: Boolean(row.querySelector('.bosun-parent-marker.fa-question[data-note-freshness="unverified"]'))
+      });
+      const paintTwins = (offset, start = offset - 1) => {
+        hooks.applyAlertsPayload(twins, { source: 'follower', fetchedAt: beforeAction + offset, requestStartedAt: beforeAction + start });
+        return [inspect(panel), inspect(twinPanel)];
+      };
+      active.Children[1].State.Actions = [];
+      const actualMissing = paintTwins(120);
+      const twinEvidence = hooks.alertNoteSnapshotForTest().getById('id:811');
+      active.Children[1].State.Actions = [{Type:'Note'}];
+      const bothNoted = paintTwins(130);
+      delete active.Children[1].State.Actions;
+      const partialTwins = paintTwins(140);
+      twins.Groups.NeedAck.reverse();
+      active.Children[1].State.Actions = [{Type:'Note'}];
+      const reordered = paintTwins(150);
+      const lateTwins = paintTwins(155, 100);
+      recoveredTwin.Children[0].State.Id = 813;
+      recoveredTwin.Children[0].State.Actions = [];
+      const sameKeyNewIncident = paintTwins(160);
       const icons = doc.querySelectorAll('.bosun-unknown-note-icon, .fa-question-circle').length;
       const ack = doc.querySelector('[ts-ack-group="schedule.Groups.Acknowledged"]');
       const ackNotes = ack.querySelectorAll('.bosun-has-note-icon, .bosun-old-no-note-icon').length;
       return { unknownCollapsed, partialDom, absentExpanded, absentCollapsed, allNoted, allExpanded,
         rejectedModel, thrownModel, duplicate, unavailableConflict, unavailableFullDom, recovered, icons, ackNotes, requests,
         pending, pendingRejected, negative, confirmed, contradictory, uncertain, negativeAfterUncertainty,
-        reopened, reacted, escalation, mixedNew,
-        actionDiagnostics: { captured, accepted, parentClock: Date.now(), frameClock: win.Date.now(), beforeAction } };
+        reopened, reacted, escalation, mixedNew, bothNoted, actualMissing, partialTwins, reordered, lateTwins, sameKeyNewIncident,
+        actionDiagnostics: { twinEvidence, captured, accepted, parentClock: Date.now(), frameClock: win.Date.now(), beforeAction } };
     } finally { frame.remove(); }
   }.toString()})(${JSON.stringify(sources)}, ${JSON.stringify(contentSource)})`);
-  for (const key of ['unknownCollapsed', 'partialDom', 'absentExpanded', 'absentCollapsed', 'rejectedModel', 'thrownModel', 'duplicate', 'unavailableConflict']) {
-    assert.equal(result[key], 'warning', key + ': incomplete reaction must not become a grey group');
+  for (const key of ['unknownCollapsed', 'partialDom', 'rejectedModel', 'thrownModel', 'duplicate', 'unavailableConflict']) {
+    assert.equal(result[key], 'unknown', key + ': incomplete reaction must stay uncertain');
   }
+  const note = {state:'note', warning:false, uncertain:false};
+  const missing = {state:'warning', warning:true, uncertain:false};
+  const unknown = {state:'unknown', warning:false, uncertain:true};
+  assert.deepEqual(result.bothNoted, [note, note]);
+  assert.deepEqual(result.actualMissing, [missing, note], JSON.stringify(result.actionDiagnostics));
+  assert.deepEqual(result.partialTwins, [unknown, note]);
+  assert.deepEqual(result.reordered, [note, note]);
+  assert.deepEqual(result.lateTwins, [unknown, unknown]);
+  assert.deepEqual(result.sameKeyNewIncident, [note, missing]);
+  assert.equal(result.absentExpanded, 'warning'); assert.equal(result.absentCollapsed, 'warning');
   assert.equal(result.allNoted, 'note'); assert.equal(result.allExpanded, 'note');
   assert.equal(result.unavailableFullDom, 'note');
   assert.deepEqual(result.recovered, Array(5).fill('warning'));
   assert.equal(result.icons, 0); assert.equal(result.ackNotes, 0); assert.equal(result.requests, 0);
   assert.equal(result.actionDiagnostics.captured, 1); assert.equal(result.actionDiagnostics.accepted, 1);
-  assert.deepEqual(result.pending, { child: 'pending', group: 'warning', grey: true, maps: false }, JSON.stringify(result.actionDiagnostics));
+  assert.deepEqual(result.pending, { child: 'pending', group: 'unknown', grey: true, maps: false }, JSON.stringify(result.actionDiagnostics));
   assert.equal(result.pendingRejected, 'warning');
   assert.deepEqual(result.negative, { child: 'warning', group: 'warning', grey: false });
   assert.deepEqual(result.confirmed, { child: 'note', group: 'note', pending: false });
-  assert.deepEqual(result.contradictory, { child: 'warning', group: 'warning', grey: false, note: 'unknown' });
-  assert.deepEqual(result.uncertain, { child: 'note', group: 'note', note: 'unknown', freshness: 'unverified' });
+  assert.deepEqual(result.contradictory, { child: 'warning', group: 'unknown', grey: false, note: 'unknown' });
+  assert.deepEqual(result.uncertain, { child: 'note', group: 'unknown', note: 'unknown', freshness: 'unverified' });
   assert.deepEqual(result.negativeAfterUncertainty, { child: 'warning', group: 'warning' });
   assert.deepEqual(result.reopened, { child: 'warning', group: 'warning' });
   assert.deepEqual(result.reacted, { child: 'note', group: 'note' });

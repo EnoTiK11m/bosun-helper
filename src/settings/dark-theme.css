@@ -36,6 +36,9 @@ html[data-bosun-helper-theme="dark"] {
 
   /* Оформление расширения и графиков */
   --bht-priority: #bfc5ff;
+  --bht-note-present: #d3dae2;
+  --bht-note-uncertain: #9fb6cb;
+  --bht-row-selection: #b1bed0;
   --bht-silenced: #c3bdd5;
   --bht-grafana: #ffbd79;
   --bht-chart-grid: #667b92;
@@ -204,6 +207,37 @@ html[data-bosun-helper-theme="dark"] {
   & .panel-warning-box { box-shadow: 5px 0 0 0 var(--bht-warning-accent) inset; }
   & .panel-info-box { box-shadow: 5px 0 0 0 var(--bht-unknown-accent) inset; }
   & .panel-success-box { box-shadow: 5px 0 0 0 var(--bht-normal-accent) inset; }
+  /* Bosun marks normal explicitly. The group class supplies historical severity. */
+  & [ts-ack-group] .panel-heading > .panel-title .fa-exclamation-circle {
+    color: var(--bht-note-uncertain);
+  }
+  & [ts-ack-group] :is(.panel-danger, .panel-warning, .panel-info) >
+    .panel-heading.panel-success-box:not(:has(.fa-exclamation-circle, .fa-question-circle, + .panel-body [ts-state] > .panel-heading .fa-exclamation-circle)):not(.panel-default-box, .panel-warning-box, .panel-danger-box, .panel-info-box) {
+    background-color: var(--bht-normal-bg);
+    border-color: var(--bht-normal-border);
+  }
+  & [ts-ack-group] :is(.panel-danger, .panel-warning, .panel-info) >
+    .panel-heading.panel-success-box:not(:has(.fa-exclamation-circle, .fa-question-circle, + .panel-body [ts-state] > .panel-heading .fa-exclamation-circle)):not(.panel-default-box, .panel-warning-box, .panel-danger-box, .panel-info-box) > .panel-title::after {
+    content: "✓ Normal";
+    display: inline-block;
+    order: 1;
+    flex: none;
+    margin-inline: .35em;
+    color: var(--bht-normal-fg);
+    font-size: .75em;
+    white-space: nowrap;
+  }
+  & [ts-ack-group] .panel-heading:hover {
+    background-image: linear-gradient(rgb(255 255 255 / .045), rgb(255 255 255 / .045));
+  }
+  & [ts-ack-group] .panel-heading:has(> .panel-title > label input:checked, > .panel-title > input:checked) {
+    outline: 2px solid var(--bht-muted);
+    outline-offset: -2px;
+  }
+  & [ts-ack-group] .panel-heading:has(> .panel-title > :is(a, input):focus-visible, > .panel-title > label input:focus-visible) {
+    outline: 2px solid var(--bht-focus);
+    outline-offset: 1px;
+  }
   & .panel-heading label.select:has(input:checked) { background-color: var(--bht-selection); }
   & .panel-heading label.select:hover { background-color: var(--bht-hover); }
 

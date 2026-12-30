@@ -117,10 +117,11 @@ async function runBrowserAssertions(client, browserVersion) {
 
   await runSingleAlertAgeLifecycleScenarios({ client, singleAlertAgeSource, contentSource });
 
-  await runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, promqlSource, contentSource });
+  await runAlertIdentityScenarios({ client, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, promqlSource, contentSource,
+    groupIdentitySource: readTestScript('src/bosun/group-identity.js') });
 
   const { priorityRowActions } = await runPriorityActionScenarios({ client, settingsSource, settingsUiSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource });
-  await runMarkerLifecycleScenarios({ client, settingsSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource, priorityRowActions });
+  await runMarkerLifecycleScenarios({ client, settingsSource, singleAlertAgeSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource, priorityRowActions, groupIdentitySource: readTestScript('src/bosun/group-identity.js') });
   await runPriorityRenderingScenarios({ client, settingsSource, alertsDataSource, needAckSeveritySource, prioritySource, stylesSource, contentSource });
 
   const { legacyFixtures, stateExprFallbackResult, expectedMergeQueries } = await runPromqlResolutionScenarios({ client, promqlSource, ruleGraphSource, contentSource });

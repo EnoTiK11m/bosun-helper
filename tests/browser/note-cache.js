@@ -122,7 +122,7 @@ module.exports = async function runNoteCache({ client, readTestScript, contentSo
   assert.equal(result.before.provisional, 3); assert.equal(result.before.labelsUnverified, true);
   assert.equal(result.before.notice, 'Новые алерты: Warn: 1'); assert.ok(result.before.dataStatus.includes('состояние не проверено'));
   assert.deepEqual(result.routeRestored, result.before, 'Route cleanup must release the empty rebuild view before cache restore');
-  assert.equal(result.fresh.warning, 1); assert.equal(result.fresh.note, 1); assert.equal(result.fresh.provisional, 0);
+  assert.equal(result.fresh.warning, 1); assert.equal(result.fresh.note, 1); assert.equal(result.fresh.provisional, 1, 'Свежие дети подтверждены, родитель без точной идентичности остаётся неопределённым');
   assert.equal(result.fresh.notice, 'Новые алерты: Warn: 1');
   for (const row of [result.expired, result.expiredAtStartup]) {
     assert.equal(row.note, 0); assert.equal(row.warning, 2); assert.equal(row.ready, false);
