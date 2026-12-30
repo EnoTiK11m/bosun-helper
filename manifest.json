@@ -130,6 +130,21 @@
       ],
       "run_at": "document_start",
       "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://bosun.example.com/*",
+        "https://bosun-test.example.com/*"
+      ],
+      "js": [
+        "config.js",
+        "src/settings/theme.js"
+      ],
+      "css": [
+        "src/settings/dark-theme.css"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
     }
   ]
 }

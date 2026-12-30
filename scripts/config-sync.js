@@ -278,6 +278,7 @@ function getHostDependentEntries(manifest) {
   ensure(Array.isArray(manifest.web_accessible_resources), 'Manifest web_accessible_resources is missing.');
 
   const entries = {
+    bosunTheme: manifest.content_scripts.filter(entry => entry.js?.includes('src/settings/theme.js')),
     bosunIdentity: manifest.content_scripts.filter(entry => Array.isArray(entry.js) && entry.js.some(file =>
       file === 'src/bosun/group-identity-page.js' || file === 'src/bosun/group-identity.js')),
     bosunContent: findOwnedEntry(
@@ -328,6 +329,7 @@ function updateManifest(manifest, config) {
   const entries = getHostDependentEntries(manifest);
   const matches = expectedManifestMatches(config);
   entries.bosunContent.matches = matches.bosun.slice();
+  for (const entry of entries.bosunTheme) entry.matches = matches.bosun.slice();
   for (const entry of entries.bosunIdentity) entry.matches = matches.bosun.slice();
   entries.grafanaContent.matches = matches.grafana.slice();
   entries.bosunResources.matches = matches.bosun.slice();
@@ -374,6 +376,7 @@ function verifyGeneratedContents(configSource, manifestSource, expectedConfig) {
   const expected = expectedManifestMatches(expectedConfig);
   ensure(
     arraysEqual(entries.bosunContent.matches, expected.bosun) &&
+      entries.bosunTheme.every(entry => arraysEqual(entry.matches, expected.bosun)) &&
       entries.bosunIdentity.every(entry => arraysEqual(entry.matches, expected.bosun)) &&
       arraysEqual(entries.bosunResources.matches, expected.bosun),
     'Bosun manifest matches do not match the source configuration.'

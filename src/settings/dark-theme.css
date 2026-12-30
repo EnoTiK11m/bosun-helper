@@ -1,0 +1,330 @@
+/* Только цвет. Размеры, порядок элементов и логика Angular остаются штатными. */
+html[data-bosun-helper-theme="dark"] {
+  /* Фон, поверхности, границы и текст */
+  --bht-bg: #10151e;
+  --bht-surface: #181f2b;
+  --bht-control: #202a38;
+  --bht-hover: #29374a;
+  --bht-border: #394759;
+  --bht-control-border: #64788e;
+  --bht-text: #e2e8f2;
+  --bht-muted: #b1bed0;
+  --bht-link: #89c4ff;
+  --bht-link-hover: #b9ddff;
+  --bht-focus: #a4daff;
+  --bht-disabled: #9cacc1;
+  --bht-selection: #305274;
+  --bht-overlay: rgba(5, 9, 15, .76);
+
+  /* Категория алерта и отдельный акцент текущего состояния */
+  --bht-critical-bg: #38232d;
+  --bht-critical-fg: #ffb1b6;
+  --bht-critical-border: #58323d;
+  --bht-critical-accent: #df818d;
+  --bht-warning-bg: #332d20;
+  --bht-warning-fg: #f4d28b;
+  --bht-warning-border: #51432c;
+  --bht-warning-accent: #d3ad60;
+  --bht-unknown-bg: #182e40;
+  --bht-unknown-fg: #a4daff;
+  --bht-unknown-border: #274960;
+  --bht-unknown-accent: #73b5e3;
+  --bht-normal-accent: #65c69a;
+  --bht-normal-bg: #19342d;
+  --bht-normal-fg: #a5e5c5;
+  --bht-normal-border: #2d5647;
+
+  /* Оформление расширения и графиков */
+  --bht-priority: #bfc5ff;
+  --bht-silenced: #c3bdd5;
+  --bht-grafana: #ffbd79;
+  --bht-chart-grid: #667b92;
+  --bht-chart-bg: #192330;
+  --bht-semantic-bg: var(--bht-surface);
+  --bht-semantic-fg: var(--bht-text);
+  --bht-semantic-border: var(--bht-border);
+  --bht-semantic-accent: var(--bht-control-border);
+
+  color-scheme: dark;
+  color: var(--bht-text);
+  background-color: var(--bht-bg);
+  scrollbar-color: var(--bht-control-border) var(--bht-bg);
+
+  & body { color: var(--bht-text); background-color: var(--bht-bg); }
+  & ::selection { color: var(--bht-text); background-color: var(--bht-selection); }
+  & a:not([ts-time="state.LastAction.Time"] a), & .btn-link { color: var(--bht-link); }
+  & a:not([ts-time="state.LastAction.Time"] a):is(:hover, :focus), & .btn-link:hover, & .btn-link:focus { color: var(--bht-link-hover); }
+  & :is(.text-muted, .help-block, .dropdown-header, .navbar-text, .text-secondary) { color: var(--bht-muted); }
+  & :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--bht-focus);
+    outline-offset: 2px;
+  }
+  & :is(hr, legend, blockquote, .page-header, .with-selected, .list-group-item, .nav-tabs,
+    .modal-header, .modal-footer, .popover-title) { border-color: var(--bht-border); }
+  & :is(code, kbd, pre, .well, .jumbotron, .breadcrumb, .panel, .panel-footer,
+    .list-group-item, .thumbnail, .dropdown-menu, .modal-content, .popover, .popover-title,
+    .ui-widget-content, .ui-widget-header) {
+    background-color: var(--bht-surface);
+    color: var(--bht-text);
+    border-color: var(--bht-border);
+  }
+  & :is(code, pre) a { color: var(--bht-link); }
+  & .navbar-default {
+    color: var(--bht-text);
+    background-color: var(--bht-surface);
+    border-color: var(--bht-border);
+  }
+  & .navbar-default :is(.navbar-brand, .navbar-nav > li > a, .navbar-text) { color: var(--bht-muted); }
+  & .navbar-default .navbar-text.alert-danger { color: var(--bht-critical-fg); }
+  & .navbar-default #logo-text { color: var(--bht-link); }
+  & :is(.navbar-default .navbar-nav > .active, .navbar-default .navbar-nav > .open) > a,
+  & .navbar-default .navbar-nav > li > a:is(:hover, :focus),
+  & .navbar-default .navbar-toggle:is(:hover, :focus) {
+    color: var(--bht-text);
+    background-color: var(--bht-hover);
+  }
+  & .navbar-default :is(.navbar-toggle, .navbar-collapse) { border-color: var(--bht-border); }
+  & .navbar-default .navbar-toggle .icon-bar { background-color: var(--bht-muted); }
+
+  & :is(.form-control, textarea, select, input:not([type]), input:is([type="text"], [type="number"],
+    [type="email"], [type="password"], [type="search"], [type="url"], [type="date"],
+    [type="datetime-local"], [type="time"], [type="tel"]), .input-group-addon) {
+    color: var(--bht-text);
+    background-color: var(--bht-control);
+    border-color: var(--bht-control-border);
+  }
+  & :is(input, textarea)::placeholder { color: var(--bht-muted); opacity: 1; }
+  & :is(input[type="checkbox"], input[type="radio"], progress) { accent-color: var(--bht-link); }
+  & :is(.form-control, textarea, select, input):focus { border-color: var(--bht-focus); }
+  & :is(.form-control.ng-invalid.ng-touched, .has-error .form-control) { border-color: var(--bht-critical-accent); }
+  & :is(.form-control[disabled], .form-control[readonly], fieldset[disabled] .form-control,
+    input[disabled], textarea[disabled], select[disabled], .btn.disabled, .btn[disabled]) {
+    background-color: var(--bht-surface);
+    color: var(--bht-disabled);
+    border-color: var(--bht-border);
+  }
+  & :is(.btn-default, .pagination > li > a, .pagination > li > span, .pager > li > a,
+    .pager > li > span, .close, .ui-button, .ui-state-default, .ui-widget-content .ui-state-default) {
+    color: var(--bht-text);
+    background-color: var(--bht-control);
+    border-color: var(--bht-control-border);
+    background-image: none;
+    text-shadow: none;
+  }
+  & .close { background-color: transparent; opacity: 1; }
+  & :is(.btn-default, .pagination > li > a, .pager > li > a, .nav > li > a, .btn-link):is(:hover, :focus),
+  & :is(.btn-default.active, .btn-default:active, .open > .btn-default.dropdown-toggle,
+    .nav-tabs > li.active > a, .nav-pills > li.active > a, .pagination > .active > a,
+    .pagination > .active > span, .ui-state-active, .ui-state-hover) {
+    color: var(--bht-text);
+    background-color: var(--bht-hover);
+    border-color: var(--bht-control-border);
+  }
+  & :is(.dropdown-menu > li > a, .list-group-item-heading, .list-group-item-text) { color: var(--bht-text); }
+  & :is(.dropdown-menu > li > a:hover, .dropdown-menu > li > a:focus, .dropdown-menu > .active > a,
+    a.list-group-item:hover, a.list-group-item:focus, .list-group-item.active) {
+    color: var(--bht-text);
+    background-color: var(--bht-hover);
+  }
+  & :is(.dropdown-menu .divider, .progress) { background-color: var(--bht-border); }
+  & :is(.progress-bar, .badge, .label-default) { color: var(--bht-text); background-color: var(--bht-selection); }
+  & .tooltip-inner { color: var(--bht-text); background-color: var(--bht-control); }
+  & :is(.tooltip.top, .tooltip-top) .tooltip-arrow { border-top-color: var(--bht-control); }
+  & :is(.tooltip.bottom, .tooltip-bottom) .tooltip-arrow { border-bottom-color: var(--bht-control); }
+  & :is(.tooltip.left, .tooltip-left) .tooltip-arrow { border-left-color: var(--bht-control); }
+  & :is(.tooltip.right, .tooltip-right) .tooltip-arrow { border-right-color: var(--bht-control); }
+  & :is(.modal-backdrop, .bosun-settings-modal, #bosun-diagnostics-modal) { background-color: var(--bht-overlay); }
+  & .popover.top > .arrow::after { border-top-color: var(--bht-surface); }
+  & .popover.bottom > .arrow::after { border-bottom-color: var(--bht-surface); }
+  & .popover.left > .arrow::after { border-left-color: var(--bht-surface); }
+  & .popover.right > .arrow::after { border-right-color: var(--bht-surface); }
+  & :is(.table > thead > tr, .table > tbody > tr, .table > tfoot > tr) > :is(th, td),
+  & .table-bordered { border-color: var(--bht-border); }
+  & .table-striped > tbody > tr:nth-of-type(odd) { background-color: var(--bht-surface); }
+  & .table-hover > tbody > tr:hover, & .table > tbody > tr.active > :is(td, th) { background-color: var(--bht-hover); }
+
+  /* Статус панели задаёт подложку. Класс -box на заголовке задаёт полосу независимо. */
+  & :is(.panel-danger, .alert-danger, .bg-danger, .btn-danger, .label-danger, .list-group-item-danger,
+    .table .danger, .is-critical, .is-error) {
+    --bht-semantic-bg: var(--bht-critical-bg);
+    --bht-semantic-fg: var(--bht-critical-fg);
+    --bht-semantic-border: var(--bht-critical-border);
+    --bht-semantic-accent: var(--bht-critical-accent);
+  }
+  & :is(.panel-warning, .alert-warning, .bg-warning, .btn-warning, .label-warning, .list-group-item-warning,
+    .table .warning, .is-warning, .is-warn) {
+    --bht-semantic-bg: var(--bht-warning-bg);
+    --bht-semantic-fg: var(--bht-warning-fg);
+    --bht-semantic-border: var(--bht-warning-border);
+    --bht-semantic-accent: var(--bht-warning-accent);
+  }
+  & :is(.panel-info, .alert-info, .bg-info, .btn-info, .btn-primary, .label-info, .label-primary,
+    .list-group-item-info, .table .info, .is-unknown, .is-info) {
+    --bht-semantic-bg: var(--bht-unknown-bg);
+    --bht-semantic-fg: var(--bht-unknown-fg);
+    --bht-semantic-border: var(--bht-unknown-border);
+    --bht-semantic-accent: var(--bht-unknown-accent);
+  }
+  & :is(.panel-success, .alert-success, .bg-success, .btn-success, .label-success, .list-group-item-success,
+    .table .success) {
+    --bht-semantic-bg: var(--bht-normal-bg);
+    --bht-semantic-fg: var(--bht-normal-fg);
+    --bht-semantic-border: var(--bht-normal-border);
+    --bht-semantic-accent: var(--bht-normal-accent);
+  }
+  & :is(.panel-default, .panel-primary) { --bht-semantic-bg: var(--bht-control); --bht-semantic-fg: var(--bht-text); --bht-semantic-border: var(--bht-border); }
+  & :is(.panel-danger, .panel-warning, .panel-info, .panel-success) { border-color: var(--bht-semantic-border); }
+  & .panel > .panel-heading,
+  & :is(.alert-danger, .alert-warning, .alert-info, .alert-success, .bg-danger, .bg-warning, .bg-info, .bg-success,
+    .btn-danger, .btn-warning, .btn-info, .btn-primary, .btn-success, .label-danger, .label-warning,
+    .label-info, .label-primary, .label-success, .list-group-item-danger, .list-group-item-warning,
+    .list-group-item-info, .list-group-item-success),
+  & .table > :is(thead, tbody, tfoot) > tr:is(.danger, .warning, .info, .success) > :is(td, th),
+  & .table > :is(thead, tbody, tfoot) > tr > :is(td, th):is(.danger, .warning, .info, .success) {
+    color: var(--bht-semantic-fg);
+    background-color: var(--bht-semantic-bg);
+    border-color: var(--bht-semantic-border);
+    background-image: none;
+  }
+  & :is(.btn-danger, .btn-warning, .btn-info, .btn-primary, .btn-success) {
+    border-color: var(--bht-semantic-accent);
+  }
+  & :is(.btn-danger, .btn-warning, .btn-info, .btn-primary, .btn-success):is(:hover, :focus, :active, .active) {
+    color: var(--bht-semantic-fg);
+    background-color: color-mix(in srgb, var(--bht-semantic-bg) 82%, var(--bht-semantic-accent));
+    border-color: var(--bht-semantic-accent);
+  }
+  & :is(.text-danger, .has-error :is(.help-block, label)) { color: var(--bht-critical-fg); }
+  & .text-warning { color: var(--bht-warning-fg); }
+  & :is(.text-info, .text-primary) { color: var(--bht-unknown-fg); }
+  & .text-success { color: var(--bht-normal-fg); }
+  & .panel-heading .panel-title > a { color: inherit; }
+  & .panel-heading .panel-title > a:is(:hover, :focus) { text-decoration: underline; }
+  & .panel-danger-box { box-shadow: 5px 0 0 0 var(--bht-critical-accent) inset; }
+  & .panel-warning-box { box-shadow: 5px 0 0 0 var(--bht-warning-accent) inset; }
+  & .panel-info-box { box-shadow: 5px 0 0 0 var(--bht-unknown-accent) inset; }
+  & .panel-success-box { box-shadow: 5px 0 0 0 var(--bht-normal-accent) inset; }
+  & .panel-heading label.select:has(input:checked) { background-color: var(--bht-selection); }
+  & .panel-heading label.select:hover { background-color: var(--bht-hover); }
+
+  /* Штатные SVG, Rickshaw и Ace. Изображения и цветные серии остаются исходными. */
+  & :is([ts-chart], [ts-timeline], [ts-graph], [ts-bar], .rickshaw_graph) svg { background-color: var(--bht-chart-bg); }
+  & svg :is(.axis path, .axis line, .focus line, .tick line) { stroke: var(--bht-chart-grid); }
+  & svg :is(.axis text, .ylabel, .hover text, .legend text) { fill: var(--bht-text); }
+  & svg .hover rect[fill="white"] { fill: var(--bht-control); }
+  /* D3 хранит цвет ряда в inline color. Подчёркивание связывает его с читаемой подписью. */
+  & [ts-graph] .series {
+    -webkit-text-fill-color: var(--bht-text);
+    text-decoration: underline;
+    text-decoration-color: currentColor;
+    text-underline-offset: .15em;
+  }
+  & .tl-normal { fill: var(--bht-normal-accent); }
+  & :is(.tl-critical, .tl-error) { fill: var(--bht-critical-accent); }
+  & .tl-warning { fill: var(--bht-warning-accent); }
+  & .tl-unknown { fill: var(--bht-unknown-accent); }
+  & .rline { color: var(--bht-text); }
+  & .tl-legend { border-color: var(--bht-border); }
+  & :is(.rickshaw_legend, .rickshaw_graph .detail, .rickshaw_graph .detail .item,
+    .rickshaw_graph .detail .x_label, .ui-datepicker) {
+    color: var(--bht-text);
+    background: var(--bht-surface);
+    border-color: var(--bht-border);
+  }
+  & :is(.ui-state-highlight, .uib-datepicker .active) { color: var(--bht-text); background-color: var(--bht-selection); }
+  & .resize:has(.ace_editor) { border-color: var(--bht-control-border); }
+  & :is(.ace_editor, .ace_search) { color: var(--bht-text); background: var(--bht-bg); border-color: var(--bht-border); }
+  & .ace_editor :is(.ace_gutter, .ace_fold-widget) { color: var(--bht-muted); background-color: var(--bht-surface); }
+  & .ace_editor .ace_cursor { color: var(--bht-text); }
+  & .ace_editor :is(.ace_active-line, .ace_gutter-active-line) { background-color: var(--bht-control); }
+  & .ace_editor :is(.ace_selection, .ace_selected-word) { background-color: var(--bht-selection); border-color: var(--bht-focus); }
+  & .ace_editor .ace_print-margin { background-color: var(--bht-border); }
+  & .ace_editor .ace_comment { color: var(--bht-muted); }
+  & .ace_editor :is(.ace_keyword, .ace_storage, .ace_support, .ace_meta) { color: var(--bht-priority); }
+  & .ace_editor :is(.ace_string, .ace_regexp) { color: var(--bht-normal-fg); }
+  & .ace_editor :is(.ace_constant, .ace_numeric) { color: var(--bht-warning-fg); }
+  & .ace_editor :is(.ace_variable, .ace_entity, .ace_function) { color: var(--bht-link); }
+  & .ace_editor .ace_invalid { color: var(--bht-critical-fg); background-color: var(--bht-critical-bg); }
+  & img[src*="/api/egraph/"] { outline: 1px solid var(--bht-border); }
+
+  /* Last Action сохраняет исходный inline-цвет ссылки для светлой темы. */
+  & .bosun-last-action-time-text { color: var(--bht-link) !important; }
+
+  /* Bosun Helper: динамически вставленные контейнеры, индикаторы и диалоги. */
+  & #bosun-top-controls-bar .bosun-top-controls-inner,
+  & :is(.bosun-settings-panel, .bosun-settings-footer, .bosun-action-templates-editor,
+    .bosun-grafana-preview-dialog, .bosun-grafana-preview-query, #bosun-diagnostics-modal > div),
+  & #bosun-diagnostics-log-list li:nth-child(odd) {
+    color: var(--bht-text);
+    background-color: var(--bht-surface);
+    border-color: var(--bht-border);
+  }
+  & #bosun-top-controls-bar :is(.bosun-toolbar-input, .bosun-toolbar-btn, .bosun-toolbar-btn.is-off,
+    .bosun-toolbar-btn.is-neutral-off),
+  & #bosun-auto-refresh-countdown,
+  & :is(.bosun-settings-theme-select, .bosun-settings-number-input, .bosun-settings-template-input,
+    .bosun-settings-reset, .bosun-settings-small-button, .bosun-settings-close,
+    .bosun-action-template-btn, .bosun-action-template-input, .bosun-action-template-editor-btn,
+    .bosun-grafana-preview-actions button, :where(#bosun-diagnostics-modal) button,
+    .bosun-copy-alert-btn, .bosun-copy-all-alerts-btn, .bosun-copy-last-action-btn, .bosun-priority-action) {
+    color: var(--bht-text);
+    background-color: var(--bht-control);
+    border-color: var(--bht-control-border);
+    box-shadow: none;
+  }
+  & #bosun-top-controls-bar :is(.bosun-toolbar-input, .bosun-toolbar-btn):is(:hover, :focus-visible),
+  & :is(.bosun-settings-close, .bosun-settings-reset, .bosun-settings-small-button,
+    .bosun-action-template-btn, .bosun-action-templates-settings, .bosun-action-template-icon-btn,
+    .bosun-action-template-editor-btn, .bosun-grafana-preview-actions button,
+    .bosun-copy-alert-btn, .bosun-copy-all-alerts-btn, .bosun-copy-last-action-btn, .bosun-priority-action,
+    .bosun-acknowledged-controls button, :where(#bosun-diagnostics-modal) button):is(:hover, :focus-visible) {
+    color: var(--bht-text);
+    background-color: var(--bht-hover);
+    border-color: var(--bht-focus);
+  }
+  & #bosun-top-controls-bar .bosun-toolbar-btn.is-on {
+    color: var(--bht-normal-fg);
+    background-color: var(--bht-normal-bg);
+    border-color: var(--bht-normal-accent);
+  }
+  & #bosun-top-controls-bar .bosun-toolbar-btn.is-on:hover { background-color: color-mix(in srgb, var(--bht-normal-bg) 84%, var(--bht-normal-accent)); }
+  & #bosun-top-controls-bar .bosun-toolbar-badge { color: var(--bht-text); background-color: var(--bht-selection); }
+  & #bosun-top-controls-bar :is(.bosun-new-alerts-notice, .bosun-toolbar-status) {
+    color: var(--bht-semantic-fg);
+    background-color: var(--bht-semantic-bg);
+    border-color: var(--bht-semantic-border);
+  }
+  & :is(.bosun-settings-title, .bosun-settings-group-title, .bosun-settings-toggle-label, .bosun-settings-number-label,
+    .bosun-settings-template-label, .bosun-action-templates-title) { color: var(--bht-text); }
+  & :is(.bosun-settings-field-hint, .bosun-settings-number-suffix, .bosun-settings-template-mode,
+    .bosun-action-template-limit-hint, .bosun-action-templates-settings, .bosun-action-template-icon-btn,
+    .bosun-note-data-status) { color: var(--bht-muted); }
+  & :is(.bosun-settings-status, .bosun-action-template-status) { color: var(--bht-normal-fg); }
+  & :is(.bosun-settings-status.is-error, .bosun-action-template-status.is-error, .bosun-action-template-icon-btn.is-danger) {
+    color: var(--bht-critical-fg);
+  }
+  & :is(.bosun-settings-header, .bosun-settings-group, .bosun-settings-footer, .bosun-diagnostics-modal-actions) { border-color: var(--bht-border); }
+  & .bosun-settings-modal input[type="checkbox"] { accent-color: var(--bht-link); }
+  & :is(.bosun-settings-modal, .bosun-action-templates) :disabled { color: var(--bht-disabled); }
+  & :is(.bosun-grafana-query-btn, .bosun-grafana-preview-actions button.is-primary) {
+    color: var(--bht-grafana);
+    background-color: var(--bht-warning-bg);
+    border-color: var(--bht-grafana);
+    box-shadow: none;
+  }
+  & .bosun-grafana-preview-dialog::backdrop { background-color: var(--bht-overlay); }
+  & :is(.bosun-priority-marker, .bosun-priority-action, .bosun-ack-priority > .fa) { color: var(--bht-priority); }
+  & .panel-heading.bosun-priority-row::after,
+  & .panel-heading.bosun-priority-row:hover::after { background: transparent; box-shadow: inset 0 0 0 1px var(--bht-priority); }
+  & :is(.bosun-silenced-badge, .panel-heading .fa-volume-off) { color: var(--bht-silenced); }
+  & .bosun-silenced-badge { background-color: var(--bht-control); }
+  & :is(.bosun-copy-alert-btn, .bosun-copy-all-alerts-btn, .bosun-copy-last-action-btn)[data-copied="true"] {
+    color: var(--bht-normal-fg);
+    background-color: var(--bht-normal-bg);
+    border-color: var(--bht-normal-accent);
+  }
+  & :is(.bosun-copy-alert-btn, .bosun-copy-all-alerts-btn, .bosun-copy-last-action-btn)[data-copied="false"] {
+    background-color: var(--bht-critical-bg);
+    border-color: var(--bht-critical-accent);
+  }
+}

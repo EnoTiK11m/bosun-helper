@@ -48,7 +48,7 @@ function unpack(zip) {
 
 try {
   writeManifest(manifest); writeConfig(config);
-  const paths = new Set(['LICENSE', ...manifest.content_scripts.flatMap(entry => entry.js),
+  const paths = new Set(['LICENSE', ...manifest.content_scripts.flatMap(entry => [...entry.js, ...entry.css || []]),
     ...manifest.web_accessible_resources.flatMap(entry => entry.resources), LEDGER_WORKER, ...LEDGER_IMPORTS]);
   paths.delete('config.js');
   for (const file of paths) {

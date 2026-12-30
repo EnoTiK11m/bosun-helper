@@ -5,7 +5,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { ConfigSyncError, loadConfigFile, buildConfigSource, verifyGeneratedContents } = require('./config-sync');
-const { LEDGER_WORKER, LEDGER_IMPORTS, validateLedgerWorker } = require('./manifest-contract');
+const { LEDGER_WORKER, LEDGER_IMPORTS, validateLedgerWorker, validateManifestContract } = require('./manifest-contract');
 
 class PackageError extends Error {}
 
@@ -14,7 +14,7 @@ function ensure(condition, message) {
 }
 
 function readRuntimeFile(root, file) {
-  ensure(file === 'manifest.json' || file === 'config.js' || file === 'LICENSE' ||
+  ensure(file === 'manifest.json' || file === 'config.js' || file === 'LICENSE' || file === 'src/settings/dark-theme.css' ||
     /^(?:src\/[a-z0-9/-]+\.js|assets\/sounds\/[a-z0-9_-]+\.wav)$/.test(file),
   'Unsupported runtime resource path.');
   const segments = file.split('/');
@@ -80,8 +80,10 @@ function collectRuntime(root) {
     'permissions', 'background', 'content_scripts', 'web_accessible_resources'].includes(key)),
   'Unsupported manifest field; review packaging dependencies first.');
   ensure(JSON.stringify(manifest.permissions) === '["storage"]', 'Unexpected manifest permissions.');
-  ensure(manifest.content_scripts?.length === 6 && manifest.web_accessible_resources?.length === 2,
+  ensure(manifest.content_scripts?.length === 7 && manifest.web_accessible_resources?.length === 2,
     'Unexpected runtime manifest layout.');
+  try { validateManifestContract(manifest); }
+  catch (_) { throw new PackageError('Content manifest contract failed.'); }
   const config = loadConfigFile(path.join(root, 'config.js'));
   validateInternalConfig(config);
   if (fs.existsSync(path.join(root, 'config.local.js'))) {
@@ -104,9 +106,10 @@ function collectRuntime(root) {
   catch (_) { throw new PackageError('Worker import contract failed.'); }
   for (const file of LEDGER_IMPORTS) paths.add(file);
   for (const entry of manifest.content_scripts) {
-    ensure(Object.keys(entry).every(key => ['matches', 'js', 'run_at', 'world'].includes(key)),
+    ensure(Object.keys(entry).every(key => ['matches', 'js', 'css', 'run_at', 'world'].includes(key)),
       'Unsupported content script option.');
     for (const file of entry.js) paths.add(file);
+    for (const file of entry.css || []) paths.add(file);
   }
   for (const entry of manifest.web_accessible_resources) {
     ensure(Object.keys(entry).every(key => ['matches', 'resources'].includes(key)), 'Unsupported resource option.');
@@ -115,7 +118,7 @@ function collectRuntime(root) {
   const files = new Map();
   for (const file of [...paths].sort()) {
     const data = file === 'config.js' ? Buffer.from(configSource) : readRuntimeFile(root, file);
-    if (file.endsWith('.js') || file.endsWith('.json') || file === 'LICENSE') {
+    if (file.endsWith('.css') || file.endsWith('.js') || file.endsWith('.json') || file === 'LICENSE') {
       const source = data.toString('utf8');
       scanSecrets(source);
       ensure(!/BH (?:IdentityDiag|IndicatorDiag|PriorityDiag)|priorityRegressionDiagnosticsV1/.test(source),

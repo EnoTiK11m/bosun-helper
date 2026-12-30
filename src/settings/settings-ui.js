@@ -11,6 +11,7 @@
     Object.freeze({
       title: 'Интерфейс',
       fields: Object.freeze([
+        Object.freeze({ path: 'preferences.theme', label: 'Тема оформления', type: 'theme' }),
         Object.freeze({ path: 'features.singleAlertAge', label: 'Возраст одиночного алерта' }),
         Object.freeze({ path: 'features.checkboxImprovements', label: 'Улучшенные checkbox' }),
         Object.freeze({ path: 'features.copyButtons', label: 'Кнопки копирования' }),
@@ -153,7 +154,7 @@
     function getFocusableElements() {
       if (!panel) return [];
       return Array.from(panel.querySelectorAll(
-        'summary, button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        'summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
       )).filter((element) => {
         if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false;
         return typeof element.getClientRects !== 'function' || element.getClientRects().length > 0;
@@ -165,7 +166,7 @@
       for (const control of modal.querySelectorAll('[data-setting-path]')) {
         const path = control.dataset.settingPath;
         const value = readPath(snapshot, path);
-        const preserveDraft = control.type !== 'checkbox' && renderedValues.has(control) &&
+        const preserveDraft = control.type !== 'checkbox' && control.tagName !== 'SELECT' && renderedValues.has(control) &&
           control.value !== renderedValues.get(control) && !forcePaths?.has(path);
         if (control.type === 'checkbox') {
           control.checked = value === true;
@@ -203,6 +204,7 @@
       pendingByPath.set(path, operation);
       setStatus('Сохранение…');
       renderSnapshot(settingsStore.getSnapshot(), new Set([path]));
+      if (path === 'preferences.theme') options.previewTheme?.(value);
       try {
         const next = await settingsStore.update({ [path]: value });
         if (destroyed || pendingByPath.get(path) !== operation) return;
@@ -210,6 +212,7 @@
         renderSnapshot(next);
       } catch (error) {
         if (destroyed || pendingByPath.get(path) !== operation) return;
+        if (path === 'preferences.theme') options.previewTheme?.(readPath(settingsStore.getSnapshot(), path));
         reportSaveFailure(error);
         renderSnapshot();
       } finally {
@@ -450,7 +453,22 @@
       return wrapper;
     }
 
+    function createThemeField(field) {
+      const label = createElement('label', 'bosun-settings-number-row');
+      label.appendChild(createElement('span', 'bosun-settings-number-label', field.label));
+      const select = createElement('select', 'bosun-settings-theme-select');
+      select.dataset.settingPath = field.path;
+      for (const [value, text] of [['light', 'Светлая'], ['dark', 'Тёмная'], ['system', 'Системная']]) {
+        const option = createElement('option', '', text);
+        option.value = value;
+        select.appendChild(option);
+      }
+      label.appendChild(select);
+      return label;
+    }
+
     function createField(field) {
+      if (field.type === 'theme') return createThemeField(field);
       if (field.type === 'number') return createNumberField(field);
       if (field.type === 'templates') return createTemplateField(field);
       if (field.type === 'exactAlertNames') return createExactAlertNamesField(field);

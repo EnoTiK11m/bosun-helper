@@ -12,7 +12,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'u
 validateManifestContract(manifest);
 assert.strictEqual(manifest.manifest_version, 3, 'manifest_version must be 3');
 assert.ok(Array.isArray(manifest.content_scripts), 'content_scripts must be an array');
-assert.strictEqual(manifest.content_scripts.length, 6, 'Expected Bosun, Grafana and four early scripts');
+assert.strictEqual(manifest.content_scripts.length, 7, 'Expected Bosun, Grafana and five early scripts');
 
 const config = loadConfigFile(path.join(root, 'config.js'));
 const expectedBosunMatches = Array.from(new Set(
@@ -54,6 +54,7 @@ assert.ok(
 const referencedFiles = new Set();
 for (const entry of manifest.content_scripts) {
   for (const file of entry.js || []) referencedFiles.add(file);
+  for (const file of entry.css || []) referencedFiles.add(file);
 }
 for (const entry of manifest.web_accessible_resources || []) {
   for (const file of entry.resources || []) referencedFiles.add(file);

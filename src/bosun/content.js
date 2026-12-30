@@ -215,6 +215,7 @@
   const settingsUi = globalThis.BosunHelperSettingsUi?.createSettingsUi?.({
     settingsStore,
     schema: settingsApi?.SCHEMA || [],
+    previewTheme: globalThis.BosunHelperTheme?.preview,
     toolbarId: TOP_BAR_ID,
     reportStatus: (message, level = 'info', title = '') => {
       setToolbarStatus('settings-ui', message, level, { title });

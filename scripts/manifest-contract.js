@@ -75,7 +75,7 @@ function validateManifestContract(manifest) {
   assert.equal(manifest.manifest_version, 3, 'Expected MV3');
   assert.deepEqual(manifest.background, { service_worker: LEDGER_WORKER }, 'Unexpected ledger worker');
   const entries = manifest.content_scripts;
-  assert.ok(Array.isArray(entries) && entries.length === 6, 'Expected six content entries');
+  assert.ok(Array.isArray(entries) && entries.length === 7, 'Expected seven content entries');
   for (const entry of entries) {
     assert.ok(Array.isArray(entry.js), 'Content entry must declare scripts');
     assert.equal(new Set(entry.js).size, entry.js.length, 'Duplicate script in content entry');
@@ -98,6 +98,14 @@ function validateManifestContract(manifest) {
   assert.deepEqual(grafana.js, ['config.js', 'src/grafana/grafana-content.js'], 'Unexpected Grafana scripts');
   assert.equal(grafana.run_at, 'document_end', 'Grafana must run at document_end');
   assert.equal(grafana.world || 'ISOLATED', 'ISOLATED', 'Grafana must remain isolated');
+  const theme = entries[6];
+  assert.deepEqual(theme.js, ['config.js', 'src/settings/theme.js'], 'Unexpected theme bootstrap scripts');
+  assert.deepEqual(theme.css, ['src/settings/dark-theme.css'], 'Unexpected theme styles');
+  assert.deepEqual([...theme.matches].sort(), [...bosun.matches].sort(), 'Theme hosts must match Bosun');
+  assert.equal(theme.world, 'ISOLATED', 'Theme must remain isolated');
+  assert.equal(theme.run_at, 'document_start', 'Theme must run at document_start');
+  assert.ok(entries.slice(0, 6).every(entry => !entry.css && !entry.js.includes('src/settings/theme.js')),
+    'Theme must not run in another entry');
   const positions = IDENTITY.map(([file, world]) => {
     const matching = entries.filter(entry => entry.js.includes(file));
     assert.equal(matching.length, 1, `Exactly one identity entry required: ${file}`);

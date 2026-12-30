@@ -46,6 +46,7 @@
     schemaVersion: SCHEMA_VERSION,
     features: FEATURE_DEFAULTS,
     preferences: Object.freeze({
+      theme: 'light',
       showSilenced: false,
       noCommentFilterActive: false,
       acknowledgedCollapsed: false,
@@ -132,6 +133,8 @@
     schemaEntries.push(entry(`features.${name}`, defaultValue, normalizeBoolean));
   }
   schemaEntries.push(
+    entry('preferences.theme', 'light', value => ['light', 'dark', 'system'].includes(value)
+      ? { valid: true, value } : { valid: false }),
     entry('preferences.showSilenced', false, normalizeBoolean, 'bosunShowSilenced'),
     entry('preferences.noCommentFilterActive', false, normalizeBoolean, 'bosunNoUserCommentFilterEnabled'),
     entry('preferences.acknowledgedCollapsed', false, normalizeBoolean, 'bosunAcknowledgedCollapseEnabled'),

@@ -30,8 +30,8 @@ module.exports = async function runNoteLedgerLifecycle({ config, worker, storage
   for (const releaseAway of [false, true]) {
     const actor = await createPage(`https://${config.bosunHosts[0]}/action?type=Note&pending-case=${releaseAway}`, true, { nativeActions: true });
     const context = await isolated(actor, extensionId);
-    // Два settings subscribers и один action client; на action page не запускается alerts polling.
-    await waitFor(() => value(actor.client, '__bosunMv3Probe.listeners()===3', context), 'action lifecycle subscriptions');
+    // Два подписчика настроек, один ранний подписчик темы и один action client.
+    await waitFor(() => value(actor.client, '__bosunMv3Probe.listeners()===4', context), 'action lifecycle subscriptions');
     const originalDocument = await value(actor.client, '__bosunMv3Probe.id', context);
     const domBefore = await countDomListeners(actor.client, context);
     const history = await actor.client.send('Page.getNavigationHistory'), entry = history.entries[history.currentIndex];
@@ -75,7 +75,7 @@ module.exports = async function runNoteLedgerLifecycle({ config, worker, storage
       if (!releaseAway) await release();
       await waitFor(async () => { const row = await read(); return row?.[6] >= stamp && row[8] === 'pending'; },
         'receipt survived in-flight BFCache');
-      await waitFor(() => value(actor.client, '__bosunMv3Probe.listeners()===3', backContext), 'BFCache subscription cleanup');
+      await waitFor(() => value(actor.client, '__bosunMv3Probe.listeners()===4', backContext), 'BFCache subscription cleanup');
       assert.deepEqual(await countDomListeners(actor.client, backContext), domBefore, 'BFCache accumulated DOM listeners');
       assert.equal(actor.nativePosts, iteration, 'BFCache resent a native HTTP action');
       assert.equal(actor.alertsRequests, 0, 'BFCache added action-page alerts polling');

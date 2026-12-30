@@ -43,21 +43,23 @@ function collectSyntheticRuntime(root, input) {
     input.web_accessible_resources[1].resources?.includes('src/grafana/grafana-page.js'), 'Unexpected synthetic resource groups');
   const manifest = { manifest_version: 3, name: 'Bosun Helper synthetic MV3', version: '0.0.1', permissions: ['storage'],
     background: { service_worker: LEDGER_WORKER },
-    content_scripts: input.content_scripts.map((entry, i) => ({ js: [...entry.js], run_at: entry.run_at,
+    content_scripts: input.content_scripts.map((entry, i) => ({ js: [...entry.js], ...(entry.css ? {css: [...entry.css]} : {}), run_at: entry.run_at,
       ...(entry.world ? { world: entry.world } : {}), matches: [`https://${i === 1 ? CONFIG.grafanaHost : CONFIG.bosunHosts[0]}/*`] })),
     web_accessible_resources: input.web_accessible_resources.map((entry, i) => ({ resources: [...entry.resources],
       matches: [`https://${i === 1 ? CONFIG.grafanaHost : CONFIG.bosunHosts[0]}/*`] })) };
-  for (const i of [0, 1]) manifest.content_scripts[i].js.unshift('mv3-probe.js');
+  // Observe storage subscriptions before the early theme entry and Grafana startup.
+  const theme = manifest.content_scripts.find(entry => entry.js.includes('src/settings/theme.js'));
+  for (const entry of [theme, manifest.content_scripts[1]]) entry.js.unshift('mv3-probe.js');
   validateManifestContract({ ...manifest, content_scripts: manifest.content_scripts.map(entry =>
     ({ ...entry, js: entry.js.filter(file => file !== 'mv3-probe.js') })) });
   const files = new Map([['config.js', Buffer.from(buildConfigSource(CONFIG))],
     ['mv3-probe.js', Buffer.from('(' + nativeProbe.toString() + ')();\n')],
     ['mv3-host.html', Buffer.from('<!doctype html><title>MV3 fixture storage host</title>')]]);
-  const required = new Set(['LICENSE', ...manifest.content_scripts.flatMap(entry => entry.js),
+  const required = new Set(['LICENSE', ...manifest.content_scripts.flatMap(entry => [...entry.js, ...entry.css || []]),
     ...manifest.web_accessible_resources.flatMap(entry => entry.resources), LEDGER_WORKER, ...LEDGER_IMPORTS]);
   for (const file of required) {
     if (files.has(file)) continue;
-    assert.ok(typeof file === 'string' && /^(?:src\/[a-z0-9/-]+\.js|assets\/[a-z0-9/_-]+\.wav|LICENSE)$/.test(file), 'Unsafe synthetic runtime path');
+    assert.ok(typeof file === 'string' && (file === 'src/settings/dark-theme.css' || /^(?:src\/[a-z0-9/-]+\.js|assets\/[a-z0-9/_-]+\.wav|LICENSE)$/.test(file)), 'Unsafe synthetic runtime path');
     const resolved = fs.realpathSync(path.resolve(root, file));
     assert.ok(resolved.startsWith(fs.realpathSync(root) + path.sep), 'Synthetic runtime must stay inside source root');
     files.set(file, fs.readFileSync(resolved));

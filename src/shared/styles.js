@@ -337,7 +337,7 @@
       .${copyButtonClass}[data-copied="false"], .${copyAllButtonClass}[data-copied="false"], .${copyLastActionButtonClass}[data-copied="false"] {
         background: #8a3d3d;
         border-color: #672c2c;
-        color: #fff !important;
+        color: var(--bht-critical-fg, #fff) !important;
         opacity: 1;
       }
       .${grafanaQueryButtonClass}[data-copied="true"] { opacity: 0.85; }
@@ -383,8 +383,8 @@
         -webkit-user-select: none;
         pointer-events: none;
       }
-      .${oldNoNoteIconClass} { color: #ff9800 !important; }
-      .${hasNoteIconClass} { color: #9ea19d !important; }
+      .${oldNoNoteIconClass} { color: var(--bht-warning-fg, #ff9800) !important; }
+      .${hasNoteIconClass} { color: var(--bht-normal-fg, #9ea19d) !important; }
 
       .panel-heading.bosun-priority-row {
         --bosun-priority-accent: 49, 93, 156;
@@ -948,6 +948,15 @@
         color: #333;
         background: #fff;
         font: inherit;
+      }
+      .bosun-settings-theme-select {
+        max-width: 100%;
+        min-height: 28px;
+        padding: 3px 6px;
+        color: #333;
+        background: #fff;
+        border: 1px solid #8a8a8a;
+        border-radius: 4px;
       }
       .bosun-settings-number-suffix { color: #666; font-size: 12px; }
       .bosun-settings-template { min-width: 0; padding: 5px 2px; }
